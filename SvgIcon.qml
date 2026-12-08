@@ -26,6 +26,8 @@ Image {
     ram: '<rect x="3" y="6" width="18" height="11" rx="1"/><path d="M6 17v3m4-3v3m4-3v3m4-3v3M7 10v3m5-3v3m5-3v3"/>',
     gpu: '<rect x="3" y="5" width="18" height="13" rx="1"/><circle cx="11" cy="11.5" r="3.5"/><path d="M17 9h1m-1 5h1M6 18v3m4-3v3m-7-3H1"/>',
     network: '<path d="M5 12a10 10 0 0 1 14 0M2 8a15 15 0 0 1 20 0M8 16a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1"/>',
+    download: '<path d="M12 4v16m-6-6 6 6 6-6"/>',
+    upload: '<path d="M12 20V4m-6 6 6-6 6 6"/>',
     disk: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="11" r="4"/><path d="m12 11 4 5M6 17h1"/>',
     storage: '<path d="m5 4-3 11v5h20v-5L19 4Z M2 15h20M6 18h1m3 0h1"/>',
     language: '<path d="M3 5h12M9 3v2M5 5c1 5 4 8 9 10M13 5c-1 5-4 8-9 10m10 6 4-10 4 10m-6-3h4"/>',

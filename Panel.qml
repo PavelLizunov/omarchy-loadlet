@@ -121,8 +121,8 @@ Panel {
         captureInterval: activity.captureAppliedInterval,
         heatThreshold: activity.heatThreshold,
         productName: "Loadlet",
-        iconRevision: "2.21.1",
-        implementationRevision: "omarchy46-watchedfile-20261127",
+        iconRevision: "2.22.0",
+        implementationRevision: "process-network-subtotals-v1",
         memoryWatchEvents: memoryCleanup.watch.events.length,
         memoryWatchNotifications: memoryCleanup.watch.notificationsEnabled,
         memoryWatching: memoryCleanup.watch.running,
@@ -529,6 +529,8 @@ Panel {
   property string processQuery: ""
   property string sortKey: "cpu"
   property bool sortAscending: false
+  readonly property var networkReadings: activity.networkFresh && activity.networkSample
+    ? activity.networkSample.readings : ({})
   property Item searchField: null
   property var processViewport: null
 
@@ -552,41 +554,55 @@ Panel {
 
   // Shared Process Table Column Geometry (guarantees 1:1 alignment between Header and Rows)
   readonly property int colPidWidth: Style.space(56)
-  readonly property int colUserWidth: Style.space(86)
+  readonly property int colUserWidth: Style.space(68)
   readonly property int colCpuWidth: Style.space(64)
   readonly property int colGpuWidth: Style.space(64)
-  readonly property int colAdapterGpuWidth: Style.space(112)
   readonly property var processGpuColumns: gpus.slice().sort(function(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0 })
-  readonly property real processGpuExtraWidth: expanded && processGpuColumns.length
-    ? processGpuColumns.length * (colAdapterGpuWidth + tableSpacing) - colGpuWidth - tableSpacing : 0
-  readonly property real processOptionalWidth: tableWidth - processGpuExtraWidth
-  function processGpuColumnsFor(compact) {
-    return compact || !processGpuColumns.length ? [{id:"",name:root.t("col_gpu")}] : processGpuColumns
-  }
   readonly property int colRssWidth: Style.space(82)
   readonly property int colRamPctWidth: Style.space(56)
-  readonly property int colTimeWidth: Style.space(68)
+  readonly property int colTimeWidth: Style.space(64)
   readonly property int colActionWidth: Style.space(22)
+  readonly property real colNetworkWidth: Math.min(Style.space(108), tableWidth * 0.29)
   readonly property int tableSpacing: Style.spacing.sm
   readonly property int tableSideMargin: Style.spacing.sm
-  readonly property real processRowHeight: Math.max(Style.space(expanded ? 28 : 26), Style.font.bodySmall + Style.spacing.sm * 2)
+  readonly property real processRowHeight: expanded
+    ? Math.max(Style.space(28), Math.ceil(Style.font.caption * 2.6) + Style.spacing.xs)
+    : Math.max(Style.space(26), Style.font.bodySmall + Style.spacing.sm * 2)
   readonly property real tableWidth: Math.max(0, panel.contentWidth - panel.padding * 2 - Border.left(panel.borderSpec) - Border.right(panel.borderSpec))
-  readonly property bool showProcessPidColumn: processOptionalWidth >= Style.space(500)
-  readonly property bool showProcessRamPercentColumn: processOptionalWidth >= Style.space(560)
-  readonly property bool showProcessUserColumn: processOptionalWidth >= Style.space(680)
-  readonly property bool showProcessTimeColumn: processOptionalWidth >= Style.space(620)
+  readonly property real expandedCpuWidth: Math.min(colCpuWidth, tableWidth * 0.17)
+  readonly property real expandedRssWidth: Math.min(colRssWidth, tableWidth * 0.19)
+  readonly property real expandedOptionalBudget: tableWidth - tableSideMargin * 2 - Style.space(108)
+    - expandedCpuWidth - expandedRssWidth - colActionWidth - colNetworkWidth - tableSpacing * 4
+  readonly property real perGpuBudget: expandedOptionalBudget / Math.max(1, processGpuColumns.length) - tableSpacing
+  readonly property bool showPerProcessGpu: processGpuColumns.length > 0 && perGpuBudget >= Style.space(52)
+  readonly property var aggregateGpuColumn: [{id: ""}]
+  readonly property var expandedGpuColumns: showPerProcessGpu ? processGpuColumns
+    : expandedOptionalBudget >= Style.space(44) + tableSpacing ? aggregateGpuColumn : []
+  readonly property real expandedGpuWidth: showPerProcessGpu ? Math.min(Style.space(82), perGpuBudget)
+    : Math.max(0, Math.min(colGpuWidth, expandedOptionalBudget - tableSpacing))
+  readonly property real optionalProcessWidth: expandedOptionalBudget - expandedGpuColumns.length * (expandedGpuWidth + tableSpacing)
+  readonly property bool showExpandedPid: optionalProcessWidth >= colPidWidth + tableSpacing
+  readonly property bool showExpandedRamPercent: optionalProcessWidth >= colPidWidth + colRamPctWidth + tableSpacing * 2
+  readonly property bool showProcessTimeColumn: optionalProcessWidth >= colPidWidth + colRamPctWidth + colTimeWidth + tableSpacing * 3
+  readonly property bool showProcessUserColumn: optionalProcessWidth >= colPidWidth + colRamPctWidth + colTimeWidth + colUserWidth + tableSpacing * 4
+  readonly property bool showCompactPid: tableWidth >= Style.space(500)
+  readonly property bool showCompactRamPercent: tableWidth >= Style.space(560)
+
+  function processGpuColumnsFor(compact) {
+    return compact ? aggregateGpuColumn : expandedGpuColumns
+  }
 
   function processNameWidth(rowWidth, isCompact) {
     var inner = Math.max(0, rowWidth - tableSideMargin * 2)
     var gpuColumns = processGpuColumnsFor(isCompact)
-    var gpuWidth = isCompact || !processGpuColumns.length ? colGpuWidth : colAdapterGpuWidth
-    var fixed = colCpuWidth + gpuColumns.length * gpuWidth + colRssWidth + colActionWidth
-    var gaps = 3 + gpuColumns.length
-    if (showProcessPidColumn) { fixed += colPidWidth; gaps++ }
-    if (showProcessRamPercentColumn) { fixed += colRamPctWidth; gaps++ }
-    if (!isCompact && showProcessUserColumn) { fixed += colUserWidth; gaps++ }
-    if (!isCompact && showProcessTimeColumn) { fixed += colTimeWidth; gaps++ }
-    return Math.max(1, inner - fixed - tableSpacing * gaps)
+    var fixed = isCompact ? colCpuWidth + colRssWidth : expandedCpuWidth + expandedRssWidth + colNetworkWidth + tableSpacing
+    fixed += gpuColumns.length * ((isCompact ? colGpuWidth : expandedGpuWidth) + tableSpacing)
+      + colActionWidth + tableSpacing * 3
+    if (isCompact ? showCompactPid : showExpandedPid) fixed += colPidWidth + tableSpacing
+    if (isCompact ? showCompactRamPercent : showExpandedRamPercent) fixed += colRamPctWidth + tableSpacing
+    if (!isCompact && showProcessUserColumn) fixed += colUserWidth + tableSpacing
+    if (!isCompact && showProcessTimeColumn) fixed += colTimeWidth + tableSpacing
+    return Math.max(1, inner - fixed)
   }
 
   readonly property var cpuTemperature: activity.thermalFresh ? { value: activity.iconTemperature } : null
@@ -674,8 +690,11 @@ Panel {
     ? Model.paintCoreLayout(metrics.cores, snapshot.topology, corePaintSizesExpanded, "expanded")
     : Model.emptyCorePaint()
   readonly property var sortedProcesses: expanded
-    ? Model.filterAndSortProcesses(processes, processQuery, sortKey, sortAscending)
+    ? Model.filterAndSortProcesses(processes, processQuery, sortKey, sortAscending, sortKey === "network" ? networkReadings : undefined)
     : []
+  readonly property bool processFilterActive: processQuery.trim().length > 0
+  readonly property var processTotals: expanded && processFilterActive
+    ? Model.summarizeProcesses(sortedProcesses, networkReadings, snapshot.memory.total) : ({})
   readonly property var topProcesses: expanded
     ? []
     : Model.filterAndSortProcesses(processes, "", sortKey, sortAscending).slice(0, compactProcessLimit)
@@ -714,6 +733,10 @@ Panel {
     languageExpanded = false
     if (!expanded) {
       processQuery = ""
+      if (sortKey === "network") {
+        sortKey = "cpu"
+        sortAscending = false
+      }
     }
     Qt.callLater(function() {
       if (root.opened && keyCatcher) keyCatcher.forceActiveFocus()
@@ -790,8 +813,10 @@ Panel {
   }
 
   function cycleSort(delta) {
-    var keys = ["cpu", "gpu"].concat(root.expanded ? root.processGpuColumns.map(function(gpu) { return "gpu:" + gpu.id }) : [])
-      .concat(["memory", "pid", "runtime", "name"])
+    var keys = ["cpu", "gpu"].concat(expandedGpuColumns.filter(function(gpu) { return expanded && gpu.id })
+      .map(function(gpu) { return "gpu:" + gpu.id })).concat(["memory"])
+    if (expanded) keys.push("network")
+    keys = keys.concat(["pid", "runtime", "name"])
     var index = keys.indexOf(sortKey)
     if (index < 0) index = 0
     index = (index + delta + keys.length) % keys.length
@@ -1085,6 +1110,10 @@ Panel {
       languageExpanded = false
       hintsVisible = false
       processQuery = ""
+      if (sortKey === "network") {
+        sortKey = "cpu"
+        sortAscending = false
+      }
       resetDriveSelection()
     }
   }
@@ -1102,6 +1131,8 @@ Panel {
     onMemoryInterrupted: memoryCleanup.watch.interrupt()
     backgroundEnabled: root.booleanSetting("iconIndicator", true)
     expanded: root.expanded
+    networkEnabled: root.opened && root.expanded && root.overviewOpen
+      && !root.settingsOpen && !root.languageExpanded
     sensorsActive: (root.sensorsOpen || root.profilesOpen) && !root.settingsOpen
     gpuEnabled: !root.sensorsOpen || root.fansOpen || root.settingsOpen
     storageEnabled: root.expanded || root.compactTiles.indexOf("storage") >= 0
@@ -3325,12 +3356,17 @@ Panel {
           height: Math.min(summaryGrid.implicitHeight, Math.max(Style.space(40),
             parent.parent.height - expandedActions.height
               - (expandedHintBar.visible ? expandedHintBar.height + Style.spacing.xs : 0)
+              - (processSubtotal.visible ? processSubtotal.height + Style.spacing.xs : 0)
               - Math.max(Style.space(130), root.processRowHeight * 4 + Style.space(74))))
           contentWidth: width
           contentHeight: summaryGrid.implicitHeight
           clip: true
           boundsBehavior: Flickable.StopAtBounds
-          ScrollBar.vertical: PageScrollBar { viewport: summaryViewport; frame: expandedTop }
+          ScrollBar.vertical: PageScrollBar {
+            viewport: summaryViewport
+            frame: expandedTop
+            visible: summaryViewport.visible && size < 1
+          }
         Grid {
           id: summaryGrid
           objectName: "summaryGrid"
@@ -3364,20 +3400,18 @@ Panel {
           spacing: Style.spacing.sm
 
           PanelSectionHeader {
+            width: Math.max(0, parent.width - searchBox.width - parent.spacing)
             text: root.t("all_processes") + (root.processes.length > 0 ? " · " + root.number(root.sortedProcesses.length) : "")
             foreground: root.foreground
             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
             anchors.verticalCenter: parent.verticalCenter
-          }
-
-          Item {
-            width: Math.max(0, parent.width - parent.children[0].implicitWidth - searchBox.width - parent.spacing * 2)
-            height: 1
+            elide: Text.ElideRight
           }
 
           TextField {
             id: searchBox
-            width: Math.max(Style.space(160), Math.min(Style.space(240), parent.width * 0.35))
+            objectName: "processSearch"
+            width: Math.min(Style.space(240), parent.width * 0.42)
             placeholderText: root.t("search_placeholder")
             foreground: root.foreground
             accent: root.accent
@@ -3407,8 +3441,29 @@ Panel {
 
         ProcessHeader {
           id: expandedTableHeader
+          objectName: "expandedProcessHeader"
           width: parent.width
           compact: false
+        }
+
+        ProcessRow {
+          id: processSubtotal
+          objectName: "processSubtotal"
+          visible: root.processFilterActive && root.sortedProcesses.length > 0
+          width: parent.width
+          height: root.processRowHeight
+          subtotal: true
+          processData: root.processTotals
+
+          PanelSeparator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: root.tableSideMargin
+            anchors.rightMargin: root.tableSideMargin
+            anchors.bottom: parent.bottom
+            foreground: root.accent
+            strength: 0.28
+          }
         }
       }
 
@@ -3877,7 +3932,7 @@ Panel {
     id: headerRoot
     property bool compact: false
     implicitHeight: Math.max(Style.space(18), Style.font.bodySmall + Style.spacing.xs)
-      + (!compact && root.processGpuColumns.length ? Style.font.caption + Style.spacing.xs : 0)
+      + (compact ? 0 : Style.font.caption + Style.spacing.xs)
 
     Row {
       id: headerRow
@@ -3896,7 +3951,7 @@ Panel {
           : root.t("col_name")
       }
       ProcessSortCell {
-        visible: root.showProcessPidColumn
+        visible: headerRoot.compact ? root.showCompactPid : root.showExpandedPid
         width: root.colPidWidth
         sortKey: "pid"
         label: root.t("col_pid")
@@ -3913,7 +3968,7 @@ Panel {
         dimmed: true
       }
       ProcessSortCell {
-        width: root.colCpuWidth
+        width: headerRoot.compact ? root.colCpuWidth : root.expandedCpuWidth
         sortKey: "cpu"
         label: root.t("col_cpu")
         alignment: Text.AlignRight
@@ -3922,7 +3977,7 @@ Panel {
         model: root.processGpuColumnsFor(headerRoot.compact)
         ProcessSortCell {
           required property var modelData
-          width: modelData.id ? root.colAdapterGpuWidth : root.colGpuWidth
+          width: headerRoot.compact ? root.colGpuWidth : root.expandedGpuWidth
           sortKey: modelData.id ? "gpu:" + modelData.id : "gpu"
           label: modelData.id ? root.processGpuHeading(modelData) : root.t("col_gpu")
           detail: modelData.id ? root.t("col_gpu") : ""
@@ -3931,13 +3986,13 @@ Panel {
         }
       }
       ProcessSortCell {
-        width: root.colRssWidth
+        width: headerRoot.compact ? root.colRssWidth : root.expandedRssWidth
         sortKey: "memory"
         label: root.t("col_rss")
         alignment: Text.AlignRight
       }
       ProcessSortCell {
-        visible: root.showProcessRamPercentColumn
+        visible: headerRoot.compact ? root.showCompactRamPercent : root.showExpandedRamPercent
         width: root.colRamPctWidth
         sortKey: "memory"
         label: root.t("col_ram")
@@ -3948,6 +4003,15 @@ Panel {
         width: root.colTimeWidth
         sortKey: "runtime"
         label: root.t("col_time")
+        alignment: Text.AlignRight
+      }
+      ProcessSortCell {
+        visible: !headerRoot.compact
+        width: root.colNetworkWidth
+        sortKey: "network"
+        label: root.t("network")
+        detail: "TCP"
+        tooltipText: root.t("process_network_scope")
         alignment: Text.AlignRight
       }
       // Spacer matching the [✕] button width so header columns align 1:1 with data columns
@@ -4013,6 +4077,7 @@ Panel {
     property int rowIndex: -1
     property bool compact: false
     property bool selected: false
+    property bool subtotal: false
 
     hasCursor: selected
     foreground: root.foreground
@@ -4026,14 +4091,22 @@ Panel {
       spacing: root.tableSpacing
 
       ProcessCell {
+        objectName: rowRoot.subtotal ? "subtotal-label" : ""
         width: root.processNameWidth(rowRoot.width, rowRoot.compact)
-        text: String(processData.name || "unknown")
-        emphasized: false
-        font.bold: rowRoot.compact
+        text: {
+          if (rowRoot.subtotal) return root.t("process_matching_total")
+          var name = String(processData.name || "unknown")
+          var app = String(processData.app || "")
+          var query = root.processQuery.trim().toLowerCase()
+          return !rowRoot.compact && query && app.toLowerCase().indexOf(query) >= 0
+            && name.toLowerCase().indexOf(query) < 0 ? name + " · " + app : name
+        }
+        emphasized: rowRoot.subtotal
+        font.bold: rowRoot.compact || rowRoot.subtotal
       }
 
       ProcessCell {
-        visible: root.showProcessPidColumn
+        visible: rowRoot.compact ? root.showCompactPid : root.showExpandedPid
         width: root.colPidWidth
         text: String(processData.pid || "")
         dimmed: true
@@ -4049,44 +4122,43 @@ Panel {
       }
 
       ProcessCell {
-        id: cpuValue
-        objectName: rowRoot.rowIndex === 0 ? "firstProcess-cpu" : ""
-        width: root.colCpuWidth
-        text: processData.cpuMeasured === false ? "—" : root.number(processData.cpu || 0, 1) + "%"
+        objectName: rowRoot.subtotal ? "subtotal-cpu" : rowRoot.rowIndex === 0 ? "firstProcess-cpu" : ""
+        width: rowRoot.compact ? root.colCpuWidth : root.expandedCpuWidth
+        text: processData.cpuMeasured === false || !(processData.cpu >= 0)
+          ? "—" : root.number(processData.cpu, 1) + "%"
         alignment: Text.AlignRight
-        emphasized: Number(processData.cpu || 0) >= 25
+        emphasized: !rowRoot.subtotal && processData.cpu >= 25
       }
 
       Repeater {
         model: root.processGpuColumnsFor(rowRoot.compact)
         ProcessCell {
           required property var modelData
-          objectName: rowRoot.rowIndex === 0 ? "firstProcess-gpu:" + modelData.id : ""
+          objectName: rowRoot.subtotal ? "subtotal-gpu:" + modelData.id
+            : rowRoot.rowIndex === 0 ? "firstProcess-gpu:" + modelData.id : ""
           readonly property real usage: modelData.id
             ? Number(rowRoot.processData.gpuById && rowRoot.processData.gpuById[modelData.id] !== undefined
               ? rowRoot.processData.gpuById[modelData.id] : -1)
             : Number(rowRoot.processData.gpu === undefined ? -1 : rowRoot.processData.gpu)
-          width: modelData.id ? root.colAdapterGpuWidth : root.colGpuWidth
+          width: rowRoot.compact ? root.colGpuWidth : root.expandedGpuWidth
           text: usage >= 0 ? root.number(usage, 1) + "%" : "—"
           alignment: Text.AlignRight
-          emphasized: usage >= 25
+          emphasized: !rowRoot.subtotal && usage >= 25
         }
       }
 
       ProcessCell {
-        id: rssValue
-        objectName: rowRoot.rowIndex === 0 ? "firstProcess-memory" : ""
-        width: root.colRssWidth
-        text: root.formatBytes(processData.rss || 0)
+        objectName: rowRoot.subtotal ? "subtotal-memory" : rowRoot.rowIndex === 0 ? "firstProcess-memory" : ""
+        width: rowRoot.compact ? root.colRssWidth : root.expandedRssWidth
+        text: processData.rss >= 0 ? root.formatBytes(processData.rss) : "—"
         alignment: Text.AlignRight
-        emphasized: Number(processData.memory || 0) >= 15
+        emphasized: !rowRoot.subtotal && processData.memory >= 15
       }
 
       ProcessCell {
-        id: memoryValue
-        visible: root.showProcessRamPercentColumn
+        visible: rowRoot.compact ? root.showCompactRamPercent : root.showExpandedRamPercent
         width: root.colRamPctWidth
-        text: root.number(processData.memory || 0, 1) + "%"
+        text: processData.memory >= 0 ? root.number(processData.memory, 1) + "%" : "—"
         dimmed: true
         alignment: Text.AlignRight
       }
@@ -4094,9 +4166,18 @@ Panel {
       ProcessCell {
         visible: !rowRoot.compact && root.showProcessTimeColumn
         width: root.colTimeWidth
-        text: root.formatDuration(processData.elapsed)
+        text: rowRoot.subtotal ? "" : root.formatDuration(processData.elapsed)
         dimmed: true
         alignment: Text.AlignRight
+      }
+
+      ProcessNetworkCell {
+        visible: !rowRoot.compact
+        objectName: rowRoot.subtotal ? "subtotal-network" : rowRoot.rowIndex === 0 ? "firstProcess-network" : ""
+        traffic: rowRoot.subtotal ? rowRoot.processData : root.networkReadings[Model.processIdentityKey(rowRoot.processData)]
+        subtotal: rowRoot.subtotal
+        rowHovered: rowPointer.containsMouse && rowPointer.x + rowPointer.mouseX >= parent.x + x
+          && rowPointer.x + rowPointer.mouseX < parent.x + x + width
       }
 
       // Quick terminate icon
@@ -4107,6 +4188,7 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
 
         Rectangle {
+          visible: !rowRoot.subtotal
           anchors.fill: parent
           radius: Style.cornerRadius
           color: killMouse.containsMouse ? Util.alpha(root.urgent, 0.25) : "transparent"
@@ -4124,6 +4206,7 @@ Panel {
 
         MouseArea {
           id: killMouse
+          enabled: !rowRoot.subtotal
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
@@ -4133,6 +4216,8 @@ Panel {
     }
 
     MouseArea {
+      id: rowPointer
+      enabled: !rowRoot.subtotal
       anchors.fill: parent
       anchors.rightMargin: root.colActionWidth + root.tableSideMargin
       hoverEnabled: !compact
@@ -4148,6 +4233,68 @@ Panel {
         root.selectProcess(rowIndex)
         processActions.request(processData, true)
       }
+    }
+  }
+
+  component ProcessNetworkCell: Item {
+    id: networkCell
+    property var traffic: null
+    property bool subtotal: false
+    property bool rowHovered: false
+    readonly property bool ratesAvailable: !!traffic && (traffic.rx >= 0 || traffic.tx >= 0)
+    readonly property bool totalsAvailable: !!traffic && traffic.totalRx >= 0 && traffic.totalTx >= 0
+    readonly property string totalsText: totalsAvailable
+      ? root.t("process_network_totals", root.formatBytes(traffic.totalRx), root.formatBytes(traffic.totalTx))
+      : root.t("process_network_unavailable")
+    width: root.colNetworkWidth
+    height: parent.height
+    Accessible.name: totalsText
+
+    ProcessCell {
+      visible: !networkCell.ratesAvailable
+      width: parent.width
+      text: "—"
+      alignment: Text.AlignRight
+      dimmed: true
+    }
+
+    Column {
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width
+      visible: networkCell.ratesAvailable
+      Repeater {
+        model: networkCell.visible ? ["rx", "tx"] : []
+        Row {
+          required property string modelData
+          readonly property real rate: networkCell.ratesAvailable ? networkCell.traffic[modelData] : -1
+          width: parent.width
+          spacing: Style.spacing.xs
+          ProcessCell {
+            objectName: networkCell.objectName ? networkCell.objectName + "-" + modelData : ""
+            width: Math.max(0, parent.width - directionIcon.width - parent.spacing)
+            text: rate >= 0 ? root.formatBytes(rate, "/s") : "—"
+            font.pixelSize: Style.font.caption
+            font.bold: networkCell.subtotal
+            alignment: Text.AlignRight
+          }
+          SvgIcon {
+            id: directionIcon
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.font.caption
+            name: modelData === "rx" ? "download" : "upload"
+            tint: root.dim
+          }
+        }
+      }
+    }
+
+    HoverHandler { id: networkHover; enabled: networkCell.subtotal }
+    PanelToolTip {
+      objectName: "networkReadingTooltip"
+      visible: networkCell.rowHovered || networkHover.hovered
+      text: networkCell.totalsText + (networkCell.subtotal && networkCell.totalsAvailable
+        ? "\n" + root.t("process_network_coverage", networkCell.traffic.measured, root.sortedProcesses.length) : "")
+      fontFamily: Style.font.family
     }
   }
 

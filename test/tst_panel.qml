@@ -667,6 +667,102 @@ Item {
       compare(plugin.sortedProcesses[plugin.sortedProcesses.length-1].gpu,-1)
       compare(plugin.processGpuHeading(ctrl._gpus[0]),"RTX 5060 Ti")
     }
+    function test_process_search_subtotals_and_network_data() {
+      return [{tag:"two-gpus",width:920,height:840,font:12},
+              {tag:"narrow",width:480,height:500,font:14}]
+    }
+    function test_process_search_subtotals_and_network(data) {
+      host.width=data.width; host.height=data.height; Style.fontBaseSize=data.font
+      plugin.setExpanded(true)
+      var ctrl=plugin.activityController, list=[], frame=["schema\tactivity-process-network\t1", "status\tready"]
+      ctrl._gpus=[{id:"0000:01:00.0",name:"NVIDIA GeForce RTX 5060 Ti"},
+        {id:"0000:06:00.0",name:"Radeon 610M"}]
+      ctrl.processGpus={"2039:100":{usage:10,byGpu:{"0000:01:00.0":0,"0000:06:00.0":10}},
+        "2038:100":{usage:5,byGpu:{"0000:06:00.0":5}}}
+      ctrl.processGpusUpdatedAt=Date.now(); ctrl.freshnessClock=ctrl.processGpusUpdatedAt
+      for (var i=0; i<40; i++) {
+        list.push({pid:2000+i,startTicks:100,name:i === 39 ? "Socket Process" : "firefox worker",app:"firefox",
+          user:"demo",cpu:2,cpuMeasured:i !== 0,rss:1048576})
+        if (i !== 0)
+          frame.push(["process-network",2000+i,100,i*1024,1024,2048,4096].join("\t"))
+      }
+      list.push({pid:3000,startTicks:100,name:"unrelated",user:"demo",cpu:100,rss:1048576})
+      frame.push("process-network\t2000\t99\t999999\t999999\t999999\t999999")
+      frame.push("process-network\t3000\t100\t999999\t999999\t999999\t999999")
+      ctrl._processes=list
+      wait(30)
+      var search=named("processSearch")
+      verify(ctrl.networkEnabled)
+      verify(!named("processSubtotal").visible)
+      search.text=" FIREFOX "
+      compare(plugin.sortedProcesses.length,40)
+      compare(plugin.processTotals.cpu,78)
+      compare(plugin.processTotals.rss,40*1048576)
+      compare(plugin.processTotals.gpuById["0000:06:00.0"],15)
+      verify(named("processSubtotal").visible)
+      verify(plugin.processViewport.height < plugin.sortedProcesses.length*plugin.processRowHeight)
+
+      var generation=ctrl.networkGeneration
+      ctrl.pendingNetworkGeneration=generation
+      verify(ctrl.accept("process-network",frame.join("\n")))
+      wait(20)
+      compare(plugin.sortKey,"cpu")
+      compare(plugin.processTotals.measured,39)
+      compare(plugin.processTotals.rx,780*1024)
+      compare(plugin.processTotals.totalTx,39*4096)
+      compare(named("subtotal-network-rx").text,plugin.formatBytes(780*1024,"/s"))
+      var metrics=["cpu","memory","network"]
+      if (data.tag==="two-gpus") metrics=metrics.concat(["gpu:0000:01:00.0","gpu:0000:06:00.0"])
+      metrics.forEach(function(metric) {
+        var header=named("processHeader-"+metric), subtotal=named("subtotal-"+metric), first=named("firstProcess-"+metric)
+        compare(header.width,subtotal.width)
+        fuzzyCompare(header.mapToItem(plugin,0,0).x,subtotal.mapToItem(plugin,0,0).x,0.5)
+        fuzzyCompare(header.mapToItem(plugin,0,0).x,first.mapToItem(plugin,0,0).x,0.5)
+      })
+      var titles=named("expandedProcessHeader"), subtotalRow=named("processSubtotal")
+      verify(subtotalRow.y >= titles.y+titles.height)
+      verify(subtotalRow.mapToItem(plugin,0,subtotalRow.height).y <= plugin.processViewport.mapToItem(plugin,0,0).y)
+      compare(subtotalRow.color.a,0)
+      compare(named("subtotal-label").color,plugin.accent)
+      var subtotalY=subtotalRow.mapToItem(plugin,0,0).y
+      plugin.processViewport.contentY=plugin.processRowHeight*12
+      wait(20)
+      verify(plugin.processViewport.contentY > 0)
+      compare(subtotalRow.mapToItem(plugin,0,0).y,subtotalY)
+      var subtotalNetwork=named("subtotal-network")
+      verify(subtotalNetwork.totalsText.indexOf(plugin.formatBytes(39*4096))>=0)
+      var subtotalTip=findChild(subtotalNetwork,"networkReadingTooltip")
+      mouseMove(subtotalNetwork,subtotalNetwork.width/2,subtotalNetwork.height/2)
+      tryCompare(subtotalTip,"visible",true,1000)
+      compare(subtotalRow.color.a,0)
+
+      var header=named("processHeader-network")
+      mouseMove(search,1,1)
+      tryCompare(subtotalTip,"visible",false,1000)
+      clickVisible(header)
+      compare(plugin.sortedProcesses[0].pid,2039)
+      var firstNetwork=named("firstProcess-network")
+      var processTip=findChild(firstNetwork,"networkReadingTooltip")
+      mouseMove(firstNetwork,firstNetwork.width/2,firstNetwork.height/2)
+      tryCompare(processTip,"visible",true,1000)
+      mouseMove(search,1,1)
+      tryCompare(processTip,"visible",false,1000)
+      clickVisible(header)
+      compare(plugin.sortedProcesses[0].pid,2001)
+      compare(plugin.sortedProcesses[39].pid,2000,"Missing readings stay below measured rates")
+      search.text="2039"
+      compare(plugin.sortedProcesses.length,1)
+      compare(plugin.processTotals.rx,39*1024)
+      compare(ctrl.networkGeneration,generation)
+      ctrl.freshnessClock=ctrl.networkUpdatedAt+60000
+      verify(!named("subtotal-network").ratesAvailable)
+
+      plugin.setExpanded(false); wait(10)
+      verify(!ctrl.networkEnabled)
+      verify(ctrl.accept("process-network",frame.join("\n")))
+      compare(ctrl.networkSample,null)
+      compare(plugin.sortKey,"cpu")
+    }
     function test_action_finish_is_idempotent() {
       var action=pick('_activeAction')
       action._activeAction={pid:123,startTicks:1,name:'demo'}

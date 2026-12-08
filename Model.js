@@ -401,6 +401,7 @@ function parseSnapshot(raw) {
 function parseProcessSnapshot(raw) {
   var snapshot = emptyProcessSnapshot()
   var lines = String(raw || "").split("\n")
+  var apps = {}
 
   for (var i = 0; i < lines.length; i++) {
     if (!lines[i]) continue
@@ -423,10 +424,41 @@ function parseProcessSnapshot(raw) {
         rss: Math.max(0, number(fields[6])) * 1024,
         name: String(fields.slice(7).join("\t") || "unknown")
       })
+    } else if (kind === "process-app") {
+      apps[number(fields[1]) + ":" + number(fields[2])] = fields[3] || ""
     }
   }
 
+  snapshot.processes.forEach(function(process) {
+    process.app = apps[processIdentityKey(process)] || ""
+  })
   return snapshot
+}
+
+function parseProcessNetwork(raw) {
+  var lines = String(raw || "").split("\n")
+  if (lines[0] !== "schema\tactivity-process-network\t1") return null
+  var status = (lines[1] || "").split("\t")
+  if (status[0] !== "status" || ["ready", "baseline", "unavailable"].indexOf(status[1]) < 0) return null
+  var readings = {}
+  for (var i = 2; i < lines.length; i++) {
+    var fields = lines[i].split("\t")
+    if (fields.length !== 7 || fields[0] !== "process-network"
+        || fields.slice(1).some(function(field) { return field === "" })) continue
+    var pid = Number(fields[1]), start = Number(fields[2])
+    var rx = Number(fields[3]), tx = Number(fields[4])
+    var totalRx = Number(fields[5]), totalTx = Number(fields[6])
+    if (Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(start) && start > 0
+        && isFinite(rx) && isFinite(tx) && isFinite(totalRx) && totalRx >= 0
+        && isFinite(totalTx) && totalTx >= 0 && status[1] !== "unavailable") {
+      readings[pid + ":" + start] = {
+        rx: status[1] === "ready" && rx >= 0 ? rx : -1,
+        tx: status[1] === "ready" && tx >= 0 ? tx : -1,
+        totalRx: totalRx, totalTx: totalTx
+      }
+    }
+  }
+  return { status: status[1], readings: readings }
 }
 
 function parseThermalSnapshot(raw) {
@@ -1109,6 +1141,7 @@ function nextProcesses(previous, current, totalMemory) {
       memory: memoryTotal > 0 ? process.rss / memoryTotal * 100 : 0,
       rss: process.rss,
       elapsed: Math.max(0, current.sample - process.startTicks / clockTicks),
+      app: process.app || "",
       name: process.name
     })
   }
@@ -1776,7 +1809,33 @@ function processActionBlockReason(process, currentUser, authorizeOtherOwner) {
   return ""
 }
 
-function processValue(process, key) {
+function summarizeProcesses(processes, readings, totalMemory) {
+  var totals = {cpu: -1, rss: -1, memory: -1, gpu: -1, gpuById: Object.create(null),
+    rx: -1, tx: -1, totalRx: -1, totalTx: -1, measured: 0}
+  processes.forEach(function(process) {
+    if (process.cpuMeasured !== false && process.cpu >= 0)
+      totals.cpu = Math.max(0, totals.cpu) + process.cpu
+    if (process.rss >= 0)
+      totals.rss = Math.max(0, totals.rss) + process.rss
+    if (process.gpu >= 0)
+      totals.gpu = Math.max(0, totals.gpu) + process.gpu
+    Object.keys(process.gpuById || {}).forEach(function(id) {
+      if (process.gpuById[id] >= 0)
+        totals.gpuById[id] = (totals.gpuById[id] || 0) + process.gpuById[id]
+    })
+    var traffic = readings && readings[processIdentityKey(process)]
+    if (!traffic) return
+    totals.measured++
+    if (traffic.rx >= 0) totals.rx = Math.max(0, totals.rx) + traffic.rx
+    if (traffic.tx >= 0) totals.tx = Math.max(0, totals.tx) + traffic.tx
+    totals.totalRx = Math.max(0, totals.totalRx) + traffic.totalRx
+    totals.totalTx = Math.max(0, totals.totalTx) + traffic.totalTx
+  })
+  if (totals.rss >= 0 && totalMemory > 0) totals.memory = totals.rss / totalMemory * 100
+  return totals
+}
+
+function processValue(process, key, readings) {
   if (key === "memory") return number(process.memory)
   if (key === "power") return number(process.power, -1)
   if (key === "gpu") return number(process.gpu, -1)
@@ -1784,16 +1843,21 @@ function processValue(process, key) {
   if (key === "pid") return number(process.pid)
   if (key === "runtime") return number(process.elapsed)
   if (key === "name") return String(process.name || "").toLowerCase()
+  if (key === "network") {
+    var traffic = readings && readings[processIdentityKey(process)]
+    return traffic && traffic.rx >= 0 && traffic.tx >= 0 ? traffic.rx + traffic.tx : -1
+  }
   return number(process.cpu)
 }
 
-function filterAndSortProcesses(processes, query, sortKey, ascending) {
+function filterAndSortProcesses(processes, query, sortKey, ascending, readings) {
   var values = Array.isArray(processes) ? processes.slice() : []
   var needle = String(query || "").trim().toLowerCase()
   if (needle) {
     values = values.filter(function(process) {
       return String(process.pid).indexOf(needle) >= 0
         || String(process.name || "").toLowerCase().indexOf(needle) >= 0
+        || String(process.app || "").toLowerCase().indexOf(needle) >= 0
         || String(process.user || "").toLowerCase().indexOf(needle) >= 0
     })
   }
@@ -1801,13 +1865,13 @@ function filterAndSortProcesses(processes, query, sortKey, ascending) {
   var key = sortKey || "cpu"
   var direction = ascending ? 1 : -1
   values.sort(function(left, right) {
-    if (key === "cpu" || key === "gpu" || String(key).indexOf("gpu:") === 0) {
-      var leftKnown = key === "cpu" ? left.cpuMeasured !== false : processValue(left, key) >= 0
-      var rightKnown = key === "cpu" ? right.cpuMeasured !== false : processValue(right, key) >= 0
+    var a = processValue(left, key, readings)
+    var b = processValue(right, key, readings)
+    if (key === "cpu" || key === "gpu" || key === "network" || String(key).indexOf("gpu:") === 0) {
+      var leftKnown = key === "cpu" ? left.cpuMeasured !== false : a >= 0
+      var rightKnown = key === "cpu" ? right.cpuMeasured !== false : b >= 0
       if (leftKnown !== rightKnown) return leftKnown ? -1 : 1
     }
-    var a = processValue(left, key)
-    var b = processValue(right, key)
     if (a < b) return -1 * direction
     if (a > b) return 1 * direction
     return number(left.pid) - number(right.pid)
@@ -1966,6 +2030,8 @@ if (typeof module !== "undefined") {
     previewCoreCatalog: previewCoreCatalog,
     processIdentityKey: processIdentityKey,
     processActionBlockReason: processActionBlockReason,
+    parseProcessNetwork: parseProcessNetwork,
+    summarizeProcesses: summarizeProcesses,
     filterAndSortProcesses: filterAndSortProcesses,
     formatBytes: formatBytes,
     formatCompactBytes: formatCompactBytes,

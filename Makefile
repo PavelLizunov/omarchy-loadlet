@@ -14,7 +14,7 @@ SAMPLER_LDFLAGS = -Wl,--as-needed -Wl,-z,relro -Wl,-z,now \
 
 all: activity-sampler
 
-activity-sampler: activity-sampler.cpp DiagnosticJournal.h FastDiagnostics.h MemoryWatch.h
+activity-sampler: activity-sampler.cpp DiagnosticJournal.h FastDiagnostics.h MemoryWatch.h ProcessNetwork.h
 	LC_ALL=C $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SAMPLER_FLAGS) \
 		$(LDFLAGS) $(SAMPLER_LDFLAGS) -o $@ $< $(LDLIBS)
 
@@ -38,6 +38,7 @@ check-core: activity-sampler
 	PYTHONDONTWRITEBYTECODE=1 python3 test/sensitive-checks.py
 	PYTHONDONTWRITEBYTECODE=1 python3 test/manifest-checks.py
 	PYTHONDONTWRITEBYTECODE=1 python3 test/lite-checks.py
+	PYTHONDONTWRITEBYTECODE=1 timeout 20s python3 test/process-network-checks.py
 	node test/controller-checks.js
 	node test/icon-checks.js
 	node docs/design-drafts/export-omarchy-characters.js

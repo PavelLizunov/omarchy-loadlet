@@ -45,10 +45,11 @@ with tempfile.TemporaryDirectory(prefix='loadlet-package-') as directory:
     env = dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(home / 'state'),
                OMARCHY_SYSTEM_STATS_PROC_PATH=str(proc),
                OMARCHY_SYSTEM_STATS_SYS_PATH=str(home / 'sys'))
-    result = subprocess.run([str(helper), '--activity-reader'], input='glance\n',
+    result = subprocess.run([str(helper), '--activity-reader'], input='glance\nprocess-network-start\n',
                             text=True, capture_output=True, timeout=4, env=env, check=True)
     assert result.stdout.splitlines() == [
         'schema\tactivity-resources\t1', 'sample\t100.0', 'cpu\tcpu\t1000\t800',
-        'memory\t1000\t600\t0\t0\t100', 'snapshot-end\tglance']
+        'memory\t1000\t600\t0\t0\t100', 'snapshot-end\tglance',
+        'schema\tactivity-process-network\t1', 'status\tunavailable', 'snapshot-end\tprocess-network-start']
     assert not (home / 'state').exists(), 'Normal sampling must not create history'
 print('PASS distributed Linux x86_64 sampler: source/package hashes, changed-byte control, real framed sample; no build or journal write')

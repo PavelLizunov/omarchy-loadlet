@@ -54,6 +54,14 @@ Item {
   property bool gpuEnabled: expanded
   property bool storageEnabled: expanded
   property bool sensorSummaryEnabled: false
+  property bool networkEnabled: false
+  property bool networkStarted: false
+  property int networkGeneration: 0
+  property int pendingNetworkGeneration: -1
+  property var networkSample: null
+  property double networkUpdatedAt: 0
+  readonly property bool networkFresh: networkEnabled && networkUpdatedAt > 0
+    && freshnessClock >= networkUpdatedAt && freshnessClock - networkUpdatedAt <= Math.max(10000, profile.processes * 3)
   readonly property var sensorSnapshot: _sensorSnapshot
   property var _sensorSnapshot: Model.emptySensorSnapshot()
   property var sensorHistory: ({})
@@ -182,6 +190,7 @@ Item {
     }
     _gpus = []; processGpus = ({}); processGpusUpdatedAt = 0
     _processes = []; _processMetricsReady = false
+    resetNetwork()
     cpuReady = false
     _metrics = Model.emptyMetrics()
     due = ({})
@@ -236,6 +245,19 @@ Item {
   function refreshProcessCycle() {
     due.processes = 0
     dispatch()
+  }
+
+  function resetNetwork() {
+    networkGeneration++
+    networkStarted = false
+    networkUpdatedAt = 0
+    networkSample = null
+    due["process-network"] = 0
+  }
+
+  onNetworkEnabledChanged: {
+    resetNetwork()
+    if (networkEnabled) dispatch()
   }
 
   function configureCapture(wanted, interval) {
@@ -313,6 +335,7 @@ Item {
       ? ["resources", "processes", "thermals", "gpus", "storage"]
       : ["resources", "processes", "thermals"]
     if (active && !sensorsActive) {
+      if (networkEnabled) kinds.splice(2, 0, networkStarted ? "process-network" : "process-network-start")
       if (gpuEnabled && kinds.indexOf("gpus") < 0) kinds.push("gpus")
       if (storageEnabled && kinds.indexOf("storage") < 0) kinds.push("storage")
       if (sensorSummaryEnabled) kinds.push("sensors")
@@ -347,9 +370,11 @@ Item {
 
     for (var i = 0; i < kinds.length; i++) {
       var kind = kinds[i]
-      if ((kind === "memory-watch" ? memoryWatchDue : (due[kind] || 0)) > now) continue
+      var dueKey = kind === "process-network-start" ? "process-network" : kind
+      if ((kind === "memory-watch" ? memoryWatchDue : (due[dueKey] || 0)) > now) continue
       pending = kind
       if (kind === "memory-watch") pendingMemoryWatchGeneration = memoryWatchGeneration
+      if (dueKey === "process-network") pendingNetworkGeneration = networkGeneration
       buffer = []; bufferSize = 0
       watchdog.restart()
       reader.write(kind + "\n")
@@ -369,6 +394,8 @@ Item {
     if (value !== "snapshot-end\t" + pending) { fail(); return }
     var kind = pending
     var sameMemorySession = memoryWatchEnabled && pendingMemoryWatchGeneration === memoryWatchGeneration
+    var networkRequest = kind === "process-network" || kind === "process-network-start"
+    var sameNetworkSession = networkEnabled && pendingNetworkGeneration === networkGeneration
     var firstProcessFrame = active && kind === "processes" && !_processMetricsReady
     var raw = buffer.join("\n")
     pending = ""; buffer = []; bufferSize = 0
@@ -386,6 +413,9 @@ Item {
       : (kind === "resources" ? profile.resources : profile[kind])
     if (kind === "memory-watch") {
       if (sameMemorySession) memoryWatchDue = Date.now() + interval
+    } else if (networkRequest) {
+      if (sameNetworkSession && networkSample)
+        due["process-network"] = Date.now() + (networkSample.status === "baseline" ? 600 : profile.processes)
     } else due[kind] = Date.now() + interval
     if (firstProcessFrame) processWarmup.restart()
     Qt.callLater(dispatch)
@@ -394,6 +424,15 @@ Item {
   function accept(kind, raw) {
     if (kind === "memory-watch") {
       if (memoryWatchEnabled && pendingMemoryWatchGeneration === memoryWatchGeneration) memoryObserved(raw)
+      return true
+    }
+    if (kind === "process-network" || kind === "process-network-start") {
+      if (networkEnabled && pendingNetworkGeneration === networkGeneration) {
+        networkSample = Model.parseProcessNetwork(raw) || {status: "unavailable", readings: {}}
+        networkStarted = true
+        networkUpdatedAt = Date.now()
+        freshnessClock = networkUpdatedAt
+      }
       return true
     }
     if (kind.indexOf("capture-") === 0) {

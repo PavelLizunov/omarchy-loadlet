@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.22.0
+
+- Show TCP receive and send rates in the expanded process table. Sort by the
+  combined rate and hover over a reading for the observed session volume.
+- Add a pinned subtotal under the column headings for CPU, GPU, memory and
+  measured network traffic across all search matches. The label and divider use
+  the theme accent. Search also matches readable executable names.
+- The process column covers sampled TCP over IPv4 and IPv6. The interface-wide
+  Network tile also counts UDP, including HTTP/3 (QUIC).
+
 ## 2.21.1
 
 - Fix Omarchy 4.6 compatibility in `LoadletLocale.qml` where `I18n.registryFile`

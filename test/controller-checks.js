@@ -8,6 +8,8 @@ const timer = () => ({started: 0, stopped: 0, interval: 0,
   start() { this.started++; }, restart() { this.started++; }, stop() { this.stopped++; }});
 const context = vm.createContext({
   memoryWatchEnabled:false, memoryWatchDue:0, memoryWatchGeneration:0, pendingMemoryWatchGeneration:-1,
+  networkEnabled:false, networkStarted:false, networkGeneration:0, pendingNetworkGeneration:-1,
+  networkSample:null, networkUpdatedAt:0,
   memoryInterrupted() {}, observed: [], memoryObserved(frame) { context.observed.push(frame); },
   captureWanted:false, captureEnabled:false, captureInterval:500, captureAppliedInterval:0, captureAction:"",
   captureFlushSerial:0, queuedCaptureFlush:0, pendingCaptureFlush:0,
@@ -75,6 +77,27 @@ assert.equal(context._processes[0].cpu, 10);
 assert.equal(context._processes[1].cpuMeasured, false);
 assert.equal(context.processWarmup.started, 1);
 console.log('PASS controller: first process rows appear immediately, CPU follows the 600ms warmup');
+context.pending = '';
+context.networkEnabled = true;
+context.due = {resources: Date.now() + 3000, processes: Date.now() + 6000};
+vm.runInContext('dispatch()', context);
+assert.equal(context.pending, 'process-network-start');
+context.buffer = ['schema\tactivity-process-network\t1', 'status\tbaseline', 'process-network\t42\t100\t-1\t-1\t0\t0'];
+vm.runInContext('consume("snapshot-end\\tprocess-network-start")', context);
+assert.equal(context.networkSample.status, 'baseline');
+assert.equal(context.networkSample.readings['42:100'].rx, -1);
+assert.equal(context.networkStarted, true);
+assert.ok(context.due['process-network'] >= Date.now() + 500);
+context.due['process-network'] = 0;
+vm.runInContext('dispatch()', context);
+assert.equal(context.pending, 'process-network');
+context.networkEnabled = false;
+vm.runInContext('resetNetwork()', context);
+context.buffer = ['schema\tactivity-process-network\t1', 'status\tready', 'process-network\t42\t100\t1024\t0\t1024\t0'];
+vm.runInContext('consume("snapshot-end\\tprocess-network")', context);
+assert.equal(context.networkSample, null);
+assert.equal(context.due['process-network'], 0);
+console.log('PASS process-network requests: view admission, baseline, cadence, stale session discard');
 context.active = false; context.collectionEnabled = true;
 context.state = 'ready'; context.pending = ''; context.due = {}; context.reader.writes = [];
 vm.runInContext('dispatch()', context);

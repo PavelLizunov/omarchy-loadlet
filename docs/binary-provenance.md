@@ -35,6 +35,10 @@ Version 2.20.0 adds PinnedWindow.qml to the installation list. The sampler
 sources, compilation and link flags, and distributed executable are unchanged.
 The provenance records the updated Makefile hash.
 
+Per-process TCP readings add `ProcessNetwork.h` to the sampler build. The
+existing reader serves this optional panel request via Linux socket diagnostics
+and procfs. The distribution includes the rebuilt executable.
+
 ## Runtime compatibility
 
 The package is an ELF64 Linux x86_64 executable, with baseline x86-64 code generation

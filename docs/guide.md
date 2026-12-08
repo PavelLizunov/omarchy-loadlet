@@ -355,6 +355,28 @@ English. The [50-locale migration](localization.md) remains incomplete. PID, CPU
 and byte units remain technical identifiers. Helper failures use localized UI
 messages rather than displaying untranslated stderr.
 
+## Filter subtotals and process network traffic
+
+Expand Loadlet and type a name, PID, or user in the process search field. Search
+also matches readable executable names, so `firefox` includes a Firefox worker
+with a name such as `Socket Process`. The highlighted row directly below the
+headings sums measured CPU, GPU, RSS and network usage for all matches, including
+rows outside the viewport. CPU uses 100% for one logical core. Summed RSS can
+count shared pages more than once. Summed process GPU percentages can overlap
+and may exceed 100%.
+
+The **Network** column shows TCP receive and send rates. Click its heading to
+sort by their combined rate. Hover a reading for observed byte totals since
+opening the expanded overview. The subtotal tooltip also shows how many matching
+processes have readings. Changing the filter preserves the observation.
+
+Process readings cover sampled TCP connections over IPv4 and IPv6, with no root
+access. They count TCP payload across attributable sockets, including loopback.
+The view omits UDP and HTTP/3 (QUIC), sockets with inaccessible or ambiguous
+ownership, and traffic from connections that disappear before it can sample them.
+A dash marks a missing measurement. The interface-wide Network tile remains
+available from the regular summary, and its counters include UDP.
+
 ## Authenticate process actions
 
 To end processes owned by another user, install the system helper from the

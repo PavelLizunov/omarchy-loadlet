@@ -20,13 +20,19 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <linux/inet_diag.h>
+#include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
+#include <linux/tcp.h>
 #include <limits>
 #include <mntent.h>
+#include <netinet/in.h>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <sys/prctl.h>
 #include <signal.h>
@@ -909,6 +915,18 @@ private:
   }
 };
 
+std::optional<std::uint64_t> ProcessStartTicks(const Paths &paths, unsigned int pid) {
+  const auto raw = ReadRecord(Join(Join(paths.proc, std::to_string(pid)), "stat"), 8191);
+  if (!raw) return std::nullopt;
+  const auto begin = raw->find('('), end = raw->rfind(')');
+  if (begin == std::string::npos || end == std::string::npos || begin >= end ||
+      end + 1 >= raw->size() || (*raw)[end + 1] != ' ' ||
+      ParseUnsigned(Trim(raw->substr(0, begin))) != pid) return std::nullopt;
+  const auto fields = SplitWhitespace(raw->substr(end + 2));
+  const auto start = fields.size() > 19 ? ParseUnsigned(fields[19]) : std::nullopt;
+  return start && *start > 0 ? start : std::nullopt;
+}
+
 class ProcessCollector {
 public:
   explicit ProcessCollector(Paths paths)
@@ -943,12 +961,33 @@ public:
       else
         ++iterator;
     }
+
+    // Keep optional search metadata inside the existing frame and line budgets.
+    const auto used = output.tellp();
+    if (used < 0 || static_cast<std::size_t>(used) >= kFrameLimit || cache_.size() >= 8188)
+      return;
+    auto bytes = kFrameLimit - static_cast<std::size_t>(used);
+    auto lines = 8188 - cache_.size();
+    for (const auto &[pid, metadata] : cache_) {
+      if (metadata.executable.empty() || metadata.executable == metadata.name)
+        continue;
+      const auto row = "process-app\t" + std::to_string(pid) + '\t' +
+                       std::to_string(metadata.start_ticks) + '\t' + metadata.executable + '\n';
+      if (row.size() > bytes || !lines)
+        break;
+      output << row;
+      bytes -= row.size();
+      --lines;
+    }
   }
 
 private:
   struct Metadata {
     std::uint64_t start_ticks = 0;
     std::string user;
+    std::string name;
+    std::string executable;
+    bool owned = false;
     std::uint64_t generation = 0;
   };
 
@@ -1020,6 +1059,20 @@ private:
     return std::nullopt;
   }
 
+  static std::string ExecutableName(const std::string &path) {
+    std::array<char, PATH_MAX> target;
+    const auto size = readlink(Join(path, "exe").c_str(), target.data(), target.size());
+    if (size <= 0 || size >= static_cast<ssize_t>(target.size()))
+      return "";
+    std::string_view name(target.data(), size);
+    if (EndsWith(name, " (deleted)"))
+      name.remove_suffix(10);
+    const auto slash = name.find_last_of('/');
+    if (slash != std::string_view::npos)
+      name.remove_prefix(slash + 1);
+    return Sanitize(std::string(name.substr(0, 96)));
+  }
+
   void EmitProcess(pid_t pid, const std::string &path, std::ostream &output) {
     // proc stat is one bounded record; avoid a locale/stream allocation per PID.
     const int fd = open(Join(path, "stat").c_str(), O_RDONLY | O_CLOEXEC);
@@ -1062,22 +1115,26 @@ private:
         fields[0].size() != 1)
       return;
 
+    const auto name = Sanitize(raw.substr(command_start + 1, command_end - command_start - 1));
     auto &metadata = cache_[pid];
-    if (metadata.start_ticks != *start_ticks) {
+    const bool new_identity = metadata.start_ticks != *start_ticks;
+    if (new_identity) {
       const auto uid = ProcessUid(path);
       if (!uid)
         return;
       metadata.start_ticks = *start_ticks;
       metadata.user = ResolveUser(*uid);
+      metadata.owned = *uid == geteuid();
+    }
+    if (new_identity || metadata.name != name) {
+      metadata.name = name;
+      metadata.executable = metadata.owned ? ExecutableName(path) : "";
     }
     metadata.generation = generation_;
 
     output << "process\t" << pid << '\t' << metadata.user << '\t' << fields[0]
            << '\t' << *start_ticks << '\t' << *user_ticks + *system_ticks
-           << '\t' << *resident_pages * page_kib_ << '\t'
-           << Sanitize(raw.substr(command_start + 1,
-                                  command_end - command_start - 1))
-           << '\n';
+           << '\t' << *resident_pages * page_kib_ << '\t' << name << '\n';
   }
 };
 
@@ -2112,15 +2169,7 @@ private:
   std::vector<std::pair<std::string, GpuProcessReading>> nvidia_processes_;
 
   std::optional<std::uint64_t> ProcessStart(unsigned int pid) const {
-    const auto raw = ReadRecord(Join(Join(paths_.proc, std::to_string(pid)), "stat"), 8191);
-    if (!raw) return std::nullopt;
-    const auto begin = raw->find('('), end = raw->rfind(')');
-    if (begin == std::string::npos || end == std::string::npos || begin >= end ||
-        end + 1 >= raw->size() || (*raw)[end + 1] != ' ' ||
-        ParseUnsigned(Trim(raw->substr(0, begin))) != pid) return std::nullopt;
-    const auto fields = SplitWhitespace(raw->substr(end + 2));
-    const auto start = fields.size() > 19 ? ParseUnsigned(fields[19]) : std::nullopt;
-    return start && *start > 0 ? start : std::nullopt;
+    return ProcessStartTicks(paths_, pid);
   }
 
   static bool EmitBoundedRow(std::ostream &output, const std::string &row) {
@@ -2550,13 +2599,15 @@ private:
 
 #include "FastDiagnostics.h"
 #include "MemoryWatch.h"
+#include "ProcessNetwork.h"
 
 class Sampler {
 public:
   explicit Sampler(Paths paths)
       : resources_(paths), processes_(paths), thermals_(paths), storage_(paths),
         gpus_(paths), journal_(paths), sensor_journal_(paths, "sensors"),
-        fast_(paths, resources_, processes_, thermals_, gpus_), memory_watch_(paths) {}
+        fast_(paths, resources_, processes_, thermals_, gpus_), memory_watch_(paths),
+        process_network_(paths) {}
 
   void Tick() { fast_.Tick(); }
   int Timeout() const { return fast_.Timeout(); }
@@ -2591,6 +2642,11 @@ public:
              << "error\t" << journal_.error << '\n';
     } else if (kind == "memory-watch")
       memory_watch_.Collect(output);
+    else if (kind == "process-network" || kind == "process-network-start") {
+      process_network_.Collect(output, kind == "process-network-start");
+      destination << frame.data;
+      return;
+    }
     else if (kind == "resources")
       resources_.Collect(output);
     else if (kind == "glance")
@@ -2634,6 +2690,7 @@ private:
   DiagnosticJournal sensor_journal_;
   FastDiagnostics fast_;
   MemoryWatchCollector memory_watch_;
+  ProcessNetworkCollector process_network_;
 };
 
 volatile sig_atomic_t reader_stopping = 0;
@@ -2657,7 +2714,8 @@ void Reader(Sampler &sampler) {
     if(n<=0) break;
     if(ch!='\n') { if(request.size()>=31) break;request+=ch;continue; }
     request=Trim(request);
-    if (request != "memory-watch" && request != "glance" && request != "resources" && request != "processes" &&
+    if (request != "memory-watch" && request != "process-network" && request != "process-network-start" &&
+        request != "glance" && request != "resources" && request != "processes" &&
         request != "thermals" && request != "sensors" && request != "sensors-on" && request != "sensors-off" && request != "gpus" && request != "storage" &&
         request != "journal-on" && request != "journal-off" && request != "journal" && request != "diagnostics" &&
         request != "capture-250" && request != "capture-500" && request != "capture-1000" &&

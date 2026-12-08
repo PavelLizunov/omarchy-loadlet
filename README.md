@@ -27,7 +27,7 @@ requests. Installation does not replace an existing plugin with the same ID.
 ## Use
 
 Click the bar character to open Loadlet. CPU fills its left eye, RAM the right.
-Expand for per-GPU processes and detailed resources. The header pin keeps the panel open while you work on another screen.
+Expand for per-GPU processes, [TCP traffic and search subtotals](docs/guide.md#filter-subtotals-and-process-network-traffic). Pin the panel to keep it open while working on another screen.
 Unpin restores outside-click dismissal; closing clears the pin. Cooling groups sensors and offers bounded, opt-in history.
 Unknown readings stay unavailable; manual sensor locations do not claim physical connector identity.
 
