@@ -1253,10 +1253,20 @@ Item {
     function test_settings_dropdown() {
       plugin.setSettingsOpen(true);plugin.settingsSection="sampling";wait(20)
       var d=nodes(plugin).filter(function(n){return n.options!==undefined && n.label==='Частота обновления'})[0]
-      d.open();wait(10);keyClick(Qt.Key_Down);keyClick(Qt.Key_Return);wait(20)
-      compare(plugin.samplingSpeedSetting,'Balanced')
-      d.open();wait(10);keyClick(Qt.Key_Escape);wait(10)
-      compare(d.popupOpen,false);compare(plugin.settingsOpen,true)
+      mouseMove(host,host.width-10,host.height-10)
+      compare(plugin.samplingSpeedSetting,'Efficient')
+      d.open()
+      tryCompare(d.optionView,'activeFocus',true)
+      compare(d.optionView.currentIndex,d.optionView.indexOfValue('Efficient'))
+      keyClick(Qt.Key_Down)
+      compare(d.optionView.currentIndex,d.optionView.indexOfValue('Balanced'))
+      keyClick(Qt.Key_Return)
+      tryCompare(plugin,'samplingSpeedSetting','Balanced')
+      d.open()
+      tryCompare(d.optionView,'activeFocus',true)
+      keyClick(Qt.Key_Escape)
+      tryCompare(d,'popupOpen',false)
+      compare(plugin.settingsOpen,true)
     }
     function test_language_blocks_action() {
       plugin.selectProcess(0);plugin.languageExpanded=true
