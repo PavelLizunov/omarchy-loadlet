@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.22.1
+
+- Fix profile changes that disable CPU boost on drivers with both global and
+  per-policy controls. Restore global boost before restoring per-policy settings.
+- Update the installed root-owned `power-profile` helper if you use optional
+  CPU and fan controls. After an interrupted rollback, use **Original control**
+  before reapplying a saved profile.
+
 ## 2.22.0
 
 - Show TCP receive and send rates in the expanded process table. Sort by the

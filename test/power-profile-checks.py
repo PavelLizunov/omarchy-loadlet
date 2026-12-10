@@ -59,6 +59,38 @@ with tempfile.TemporaryDirectory() as temp:
             power.apply({'fans':{'pwm2':42},'cpu':{'boost':False}},boot=True)
             adapter.assert_not_called()
             assert not any(c.args[0][0]==power.FANS for c in calls.call_args_list)
+
+with tempfile.TemporaryDirectory() as temp:
+    base = Path(temp)
+    cpu = base/'cpu'
+    global_boost = cpu/'cpufreq/boost'
+    policy_boost = [cpu/'cpufreq'/f'policy{index}'/'boost' for index in range(2)]
+    for path, value in zip([*policy_boost, global_boost], ['1', '0', '1']):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+    write_text = Path.write_text
+
+    def write_kernel_boost(path, value):
+        if path == global_boost:
+            for local in policy_boost:
+                write_text(local, value)
+        elif path in policy_boost and global_boost.read_text() == '0':
+            raise OSError(22, 'Global boost is off')
+        return write_text(path, value)
+
+    with patch.object(power, 'CPU', cpu), patch.object(power, 'STORE', base/'store'), \
+         patch.object(Path, 'write_text', autospec=True, side_effect=write_kernel_boost):
+        original = power.cpu_snapshot()
+        power.apply({'cpu': {'boost': False}})
+        disabled = power.cpu_snapshot()
+        assert set(disabled.values()) == {'0'}
+        power.apply({'cpu': {'boost': True}})
+        assert set(power.cpu_snapshot().values()) == {'1'}
+        power.restore_cpu(disabled)
+        assert power.cpu_snapshot() == disabled
+        power.restore_cpu(original)
+        assert power.cpu_snapshot() == original
+
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)
     with patch.object(power, 'STORE', base/'store'), patch.object(power, 'AUTO_STATUS', base/'run/status.json'), patch.object(power.time, 'monotonic', return_value=100):

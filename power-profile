@@ -139,13 +139,20 @@ def restore_cpu(snapshot):
         target = Path(path)
         if target.name == 'profile' and target.parent.name.startswith('platform-profile-') and target.exists():
             write(target, value)
-    for name in ('platform_profile', 'boost', 'no_turbo'):
-        for path, value in snapshot.items():
-            if name == 'platform_profile' and value == 'custom':
-                continue
-            if Path(path).name == name and Path(path).exists():
-                write(Path(path), value)
-    for row in policies():
+    global_boost = CPU/'cpufreq/boost'
+    for target in (ACPI/'platform_profile', global_boost, CPU/'intel_pstate/no_turbo'):
+        value = snapshot.get(str(target))
+        if value is not None and value != 'custom' and target.exists():
+            write(target, value)
+    # The kernel updates every policy with global boost and rejects local writes while it is off.
+    rows = policies()
+    if read(global_boost) != '0':
+        for row in rows:
+            target = row/'boost'
+            value = snapshot.get(str(target))
+            if value is not None and target.exists() and read(target) != value:
+                write(target, value)
+    for row in rows:
         low, high = row/'scaling_min_freq', row/'scaling_max_freq'
         if str(low) in snapshot and str(high) in snapshot:
             write(low, read(row/'cpuinfo_min_freq') or snapshot[str(low)])
@@ -184,10 +191,11 @@ def apply_cpu(cpu):
     if boost is not None:
         if global_boost.exists():
             global_boost.write_text('1' if boost else '0')
-        elif no_turbo.exists():
-            no_turbo.write_text('0' if boost else '1')
-        for path in boost_files:
-            path.write_text('1' if boost else '0')
+        else:
+            if no_turbo.exists():
+                no_turbo.write_text('0' if boost else '1')
+            for path in boost_files:
+                path.write_text('1' if boost else '0')
     for row in rows:
         if cpu.get('governor'):
             (row/'scaling_governor').write_text(cpu['governor'])
