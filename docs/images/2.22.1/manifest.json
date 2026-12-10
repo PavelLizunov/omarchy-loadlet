@@ -1,0 +1,29 @@
+{
+  "runtimeVersion": "2.22.1",
+  "runtimeSourceCommit": "e2691e62649335f5a236548463f1891c2147948d",
+  "renderer": "Qt 6.12 offscreen software, DPR 2",
+  "host": "Omarchy 4.6.0",
+  "theme": "Tokyo Night",
+  "locale": "en",
+  "data": "synthetic",
+  "assetHashes": {
+    "preview.png": "f425dfecf7567ebcd1c3cca3e79274da16b543d1f16580c44902cf7e8f945b86",
+    "docs/images/2.22.1/overview.png": "adafe673b49ea2a7eb984288ad6c9b4491773e957b03bb31c150739d7e1ff049",
+    "docs/images/2.22.1/cooling.png": "1b74962a2ea8997264764a26f6523d0e56bcc55ec977da66a0121bda7c90f891",
+    "docs/images/2.22.1/memory.png": "691bee5d0c99d5c9bdac047800b1da48185ec60d7a942de20ea8bb41f9d4d91f",
+    "docs/images/2.22.1/profiles.png": "2f24e4588d5d8c29e5dc24938ace23b904bc4a4d60617fe1d02338330950511c"
+  },
+  "runtimeSourceHashes": {
+    "Panel.qml": "4b25d6ef9968463679c3efe6eb377a0013712e1ac0cca869a5190c3ae6e9301e",
+    "Model.js": "11af7a537419287673b6b4d5328f9476f3fd93c5f2f165c1513a1061bc5e45ce",
+    "PowerProfiles.qml": "a4d73b74108a3d4a7e8de3bb19827573400faf516a9cc891461656c6e5b3f640",
+    "MemoryWatch.qml": "92c0b56805dc8e1ea3252951cb1f175e6875aade50cf74caa063b8a442d95562",
+    "ComputerMap.qml": "795303bb5744d24878ef270fac7df5f7154ddb7ea7cd026878572273e923091d"
+  },
+  "fixtureHashes": {
+    "test/render-marketplace.qml": "8470fffc84dc3b4a67278424956a44bf9e556bb998cb81a43bc2a29bba252f62",
+    "test/render-marketplace.py": "366a7c637bb18c7f2979b37473c7f9e4393628ddb3b163076bc94b253c77398e",
+    "test/ui-checks.py": "c02115de0f2c743a83ec69842364b5722c43d7b1382a08a64905f74f98cc5fb7",
+    "test/mock-data.js": "c2087d43c107d6b31413c2cf583844687c16ea0dbb486eb7593171639655a126"
+  }
+}

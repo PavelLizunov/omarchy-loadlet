@@ -91,6 +91,57 @@ with tempfile.TemporaryDirectory() as temp:
         power.restore_cpu(original)
         assert power.cpu_snapshot() == original
 
+with tempfile.TemporaryDirectory() as directory:
+    store = Path(directory)
+    prior = power.validate({'fans': {'pwm2': 40}})
+    target = power.validate({'fans': {'pwm2': 70}})
+    automatic = {'uid': 1000, 'base': prior, 'game': target}
+    power.atomic(store/'active.json', prior)
+    power.atomic(store/'auto.json', automatic)
+    commands = []
+
+    def fail_boot_enable(argv, **kwargs):
+        commands.append(argv[1:])
+        if argv[1:] == ['enable', power.POWER_UNIT]:
+            raise subprocess.CalledProcessError(1, argv)
+        return subprocess.CompletedProcess(argv, int(argv[1] == 'is-enabled'))
+
+    with patch.object(power, 'STORE', store), patch.object(power, 'install_units'), \
+         patch.object(power, 'apply') as commit_profile, patch.object(power.subprocess, 'run', side_effect=fail_boot_enable):
+        try:
+            power.apply_manual(target)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError('Failed boot enablement accepted')
+        commit_profile.assert_not_called()
+    assert commands[-1] == ['disable', power.POWER_UNIT]
+    assert json.loads((store/'active.json').read_text()) == prior
+    assert json.loads((store/'auto.json').read_text()) == automatic
+
+    def fail_automation_stop(*, restore_base):
+        assert not restore_base
+        assert json.loads((store/'active.json').read_text()) == target
+        (store/'auto.json').unlink()
+        raise OSError('injected automation stop failure')
+
+    adapter = Mock(read_profile=lambda _: 40)
+    with patch.object(power, 'STORE', store), patch.object(power, 'cpu_snapshot', return_value={}), \
+         patch.object(power, 'restore_cpu'), patch.object(power, 'run_fan') as fan, \
+         patch.object(power, 'fan_adapter', return_value=adapter), \
+         patch.object(power, 'disable_auto', side_effect=fail_automation_stop), patch.object(power.subprocess, 'run') as services:
+        try:
+            power.apply(target, manual=True)
+        except OSError as error:
+            assert str(error) == 'injected automation stop failure'
+        else:
+            raise AssertionError('Failed automation transition accepted')
+        assert [call.args for call in fan.call_args_list] == [('save', 'pwm2', '70'), ('save', 'pwm2', '40')]
+        services.assert_called_once_with(['/usr/bin/systemctl', 'enable', '--now', power.AUTO_UNIT], check=True, timeout=20)
+    assert json.loads((store/'active.json').read_text()) == prior
+    assert json.loads((store/'auto.json').read_text()) == automatic
+    assert not (store/'recovery.json').exists()
+
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)
     with patch.object(power, 'STORE', base/'store'), patch.object(power, 'AUTO_STATUS', base/'run/status.json'), patch.object(power.time, 'monotonic', return_value=100):

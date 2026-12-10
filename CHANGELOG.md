@@ -4,9 +4,14 @@
 
 - Fix profile changes that disable CPU boost on drivers with both global and
   per-policy controls. Restore global boost before restoring per-policy settings.
+- Check boot-service enablement before changing hardware or stopping automatic
+  game profiles. Recover the previous manual and automatic settings if the
+  transition fails while stopping automation.
 - Update the installed root-owned `power-profile` helper if you use optional
   CPU and fan controls. After an interrupted rollback, use **Original control**
   before reapplying a saved profile.
+- Refresh the Marketplace preview and screenshots for processes, cooling,
+  memory observation and the profile editor.
 
 ## 2.22.0
 

@@ -57,7 +57,10 @@ for name, expected in release_visuals['sourceHashes'].items():
 for name, expected in release_visuals['assetHashes'].items():
     assert sha(root / 'docs/images/release-2.16.0' / name) == expected, name
 current_film = root / 'docs/video/2.19.2'
-assert (root / 'preview.png').read_bytes() == (current_film / 'media/map.png').read_bytes()
+screenshots = json.loads((root / 'docs/images/2.22.1/manifest.json').read_text())
+assert sha(root / 'preview.png') == screenshots['assetHashes']['preview.png']
+for name, expected in screenshots['assetHashes'].items():
+    assert sha(root / name) == expected, name
 current_evidence = json.loads((current_film / 'evidence.json').read_text())
 # Published footage describes its pinned release, not subsequent UI edits.
 for name, expected in current_evidence['sourceHashes'].items():

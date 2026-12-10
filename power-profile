@@ -23,6 +23,8 @@ BUS = PCI_ID.replace(':', '_').replace('[.]', '_')
 HARDWARE = r'hw[.][a-z0-9_-]{1,32}[.][a-z0-9_-]{1,32}[.]pwm([1-9]|1[0-6])'
 GPU_CHANNEL = rf'(nv[.]{BUS}([.]fan[0-7])?|amd[.]{BUS}[.]pwm[1-8])'
 FANS = '/usr/local/lib/loadlet/fan-control'
+POWER_UNIT = 'loadlet-power-profile.service'
+AUTO_UNIT = 'loadlet-auto-game.service'
 AUTO_STATUS = Path('/run/loadlet-auto-game/status.json')
 
 
@@ -273,10 +275,12 @@ def run_fan(*args, timeout=45):
                    env=dict(os.environ, LOADLET_PROFILE_LOCK_OWNER=str(os.getpid())))
 
 
-def apply(value, boot=False):
+def apply(value, boot=False, manual=False):
     value = validate(value)
     if (STORE/'recovery.json').exists():
         raise ValueError('Previous profile recovery is incomplete; restore original control first')
+    auto_path = STORE/'auto.json'
+    automatic = json.loads(auto_path.read_text()) if manual and auto_path.exists() else None
     original = STORE/'original-cpu.json'
     previous = cpu_snapshot()
     previous_profile = json.loads((STORE/'active.json').read_text()) if (STORE/'active.json').exists() else {}
@@ -301,6 +305,7 @@ def apply(value, boot=False):
                 'fans': prior_fans, 'errors': []}
     atomic(STORE/'recovery.json', recovery)
     new_units = {bus for bus in target_gpus if re.fullmatch(PCI_ID, bus)}
+    stopping_auto = False
     try:
         if value['cpu'] or previous_profile.get('cpu'):
             restore_cpu(baseline)
@@ -317,6 +322,10 @@ def apply(value, boot=False):
         atomic(STORE/'active.json', value)
         for bus in sorted(new_units):
             subprocess.run(['/usr/bin/systemctl', 'enable', '--now', 'loadlet-gpu-fan@'+bus+'.service'], check=True, timeout=15)
+        # The command still owns the apply lock, so automation cannot overwrite the new profile.
+        if automatic is not None:
+            stopping_auto = True
+            disable_auto(restore_base=False)
     except BaseException as failure:
         errors = []
         recover_step(errors, 'CPU', lambda: restore_cpu(previous))
@@ -333,6 +342,9 @@ def apply(value, boot=False):
             for bus in old_units & stopped:
                 recover_step(errors, bus, lambda bus=bus: subprocess.run(
                     ['/usr/bin/systemctl', 'enable', '--now', 'loadlet-gpu-fan@'+bus+'.service'], check=True, timeout=15))
+        if stopping_auto and recover_step(errors, 'automatic configuration', lambda: atomic(auto_path, automatic)):
+            recover_step(errors, 'automatic service', lambda: subprocess.run(
+                ['/usr/bin/systemctl', 'enable', '--now', AUTO_UNIT], check=True, timeout=20))
         if errors:
             recovery['errors'] = errors
             atomic(STORE/'recovery.json', recovery)
@@ -340,6 +352,24 @@ def apply(value, boot=False):
         (STORE/'recovery.json').unlink(missing_ok=True)
         raise
     (STORE/'recovery.json').unlink()
+
+
+def apply_manual(value):
+    install_units()
+    service = ['/usr/bin/systemctl']
+    was_enabled = subprocess.run([*service, 'is-enabled', '--quiet', POWER_UNIT],
+                                 check=False, timeout=15).returncode == 0
+    try:
+        if not was_enabled:
+            subprocess.run([*service, 'enable', POWER_UNIT], check=True, timeout=15)
+        apply(value, manual=True)
+    except BaseException as failure:
+        if not was_enabled:
+            try:
+                subprocess.run([*service, 'disable', POWER_UNIT], check=True, timeout=15)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ValueError(f'{failure}; boot service restoration failed: {error}') from failure
+        raise
 
 
 def detector():
@@ -481,7 +511,7 @@ def configure_auto(payload):
 def disable_auto(restore_base=True):
     config = json.loads((STORE/'auto.json').read_text()) if (STORE/'auto.json').exists() else None
     if config:
-        subprocess.run(['/usr/bin/systemctl', 'disable', '--now', 'loadlet-auto-game.service'], check=True, timeout=250,
+        subprocess.run(['/usr/bin/systemctl', 'disable', '--now', AUTO_UNIT], check=True, timeout=250,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if config:
         if restore_base:
@@ -576,10 +606,7 @@ def main():
         if len(args[1]) > 8192 or not re.fullmatch(r'[A-Za-z0-9_=-]+', args[1]):
             raise ValueError('Invalid encoded profile')
         value = validate(json.loads(base64.urlsafe_b64decode(args[1])))
-        disable_auto(restore_base=False)
-        install_units()
-        apply(value)
-        subprocess.run(['/usr/bin/systemctl', 'enable', 'loadlet-power-profile.service'], check=True, timeout=15)
+        apply_manual(value)
     elif args == ['apply-active']:
         if (STORE/'active.json').exists():
             apply(json.loads((STORE/'active.json').read_text()), boot=True)

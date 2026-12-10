@@ -6,9 +6,9 @@ sensor history, and optional automatic CPU and cooling profiles for Steam games.
 [Releases](https://github.com/PavelLizunov/omarchy-loadlet/releases) ·
 [Guide](docs/guide.md) · [Changelog](CHANGELOG.md)
 
-[![Loadlet 2.19.2 cooling map, demonstration data](docs/video/2.19.2/media/map.png)](docs/video/2.19.2/README.md)
+[![Loadlet 2.22.1 with process search, per-GPU usage and TCP rates, demonstration data](preview.png)](docs/images/2.22.1/README.md)
 
-[Watch the 2.19.2 walkthrough](docs/video/2.19.2/loadlet-2.19.2.mp4) · [Checks and limits](docs/release-2.19.2.md)
+[More screenshots](docs/images/2.22.1/README.md) · [Watch the 2.19.2 walkthrough](docs/video/2.19.2/loadlet-2.19.2.mp4)
 
 ## Install
 
@@ -48,7 +48,7 @@ named model choices; other agents receive an explicit terminal handoff. Manual
 inline analysis sends a small summary to your configured Pi provider.
 [Usage and limits](docs/fast-diagnostics.md).
 
-![Profile selection and fan controls, demonstration data](docs/video/2.19.2/media/profiles.png)
+![CPU and cooling profile editor, demonstration data](docs/images/2.22.1/profiles.png)
 
 The Memory tab offers an explicit one-hour observation of system memory and
 process growth. Compare cache with anonymous pages, available memory, swap and
