@@ -121,7 +121,7 @@ Panel {
         captureInterval: activity.captureAppliedInterval,
         heatThreshold: activity.heatThreshold,
         productName: "Loadlet",
-        iconRevision: "2.22.2",
+        iconRevision: "2.22.3",
         implementationRevision: "profile-recovery-gpu-timeout-v1",
         memoryWatchEvents: memoryCleanup.watch.events.length,
         memoryWatchNotifications: memoryCleanup.watch.notificationsEnabled,

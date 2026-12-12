@@ -126,7 +126,16 @@ def stop_unit(unit, disable=False):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def install_profile_unit():
+def profile_unit_current(unit, path):
+    result = subprocess.run(['/usr/bin/systemctl', 'show',
+                             '--property=LoadState,FragmentPath,NeedDaemonReload', unit],
+                            check=True, timeout=15, capture_output=True, text=True)
+    fields = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    return (fields.get('LoadState') == 'loaded' and fields.get('FragmentPath') == str(path)
+            and fields.get('NeedDaemonReload') == 'no')
+
+
+def install_profile_unit(unit):
     path = Path('/etc/systemd/system/loadlet-fan-profile@.service')
     definition = (
         '[Unit]\nDescription=Loadlet saved fan output for %i\n'
@@ -135,11 +144,14 @@ def install_profile_unit():
         'ExecStopPost='+SELF+' recover-profile %i\n'
         'Restart=on-failure\nRestartSec=5\nTimeoutStopSec=5\n\n'
         '[Install]\nWantedBy=multi-user.target\n')
-    # A single profile can save many outputs through this shared template.
-    if path.exists() and path.read_text() == definition:
+    # A failed reload leaves the new file on disk and the old unit in memory.
+    if not path.exists() or path.read_text() != definition:
+        path.write_text(definition)
+    elif profile_unit_current(unit, path):
         return
-    path.write_text(definition)
     subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True, timeout=15)
+    if not profile_unit_current(unit, path):
+        raise ValueError(f'systemd did not load the current definition for {unit}')
 
 
 def controller():
@@ -690,8 +702,8 @@ def operate(action, channel):
         if not re.fullmatch(LEGACY, channel):
             with backend(channel) as fan:
                 fan.target(percent)
-        install_profile_unit()
         with switching(channel):
+            install_profile_unit(profile_unit)
             previous = read_profile(channel)
             enabled = subprocess.run(['/usr/bin/systemctl', 'is-enabled', profile_unit],
                                      check=False, timeout=15, capture_output=True, text=True)

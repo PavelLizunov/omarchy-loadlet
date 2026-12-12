@@ -22,13 +22,60 @@ fan = load('fan_fixture', ROOT/'fan-control')
 report = load('report_fixture', ROOT/'activity-report')
 with tempfile.TemporaryDirectory() as directory:
     template = Path(directory)/'fan.service'
-    with patch.object(fan, 'Path', return_value=template), patch.object(fan.subprocess, 'run') as services:
-        fan.install_profile_unit()
-        fan.install_profile_unit()
-        services.assert_called_once_with(['/usr/bin/systemctl', 'daemon-reload'], check=True, timeout=15)
-        template.write_text('older unit')
-        fan.install_profile_unit()
-        assert services.call_count == 2
+    template.write_text('older unit')
+    unit = fan.PROFILE_UNIT.format('pwm2')
+    current = f'LoadState=loaded\nFragmentPath={template}\nNeedDaemonReload=no\n'
+    stale = current.replace('Reload=no', 'Reload=yes')
+    events = []
+    replies = []
+    def manager(argv, **kwargs):
+        action = argv[1]
+        events.append(action)
+        if action == 'daemon-reload':
+            assert kwargs['check']
+            if not replies:
+                raise subprocess.CalledProcessError(1, argv)
+        if action == 'show':
+            assert argv[-1] == unit and kwargs['check']
+            return subprocess.CompletedProcess(argv, 0, stdout=replies.pop(0))
+        return subprocess.CompletedProcess(argv, 0, stdout='enabled\n')
+
+    with patch.object(fan, 'Path', return_value=template), patch.object(fan.subprocess, 'run', side_effect=manager), \
+         patch.object(fan, 'switching', return_value=nullcontext()), patch.object(fan, 'stop_unit') as stop, \
+         patch.object(fan, 'read_profile', return_value=60), patch.object(fan, 'save_profile') as save, \
+         patch.object(fan, 'restore'), patch.object(fan.sys, 'argv', ['fan-control', 'save', 'pwm2', '50']), \
+         redirect_stdout(io.StringIO()):
+        try:
+            fan.operate('save', 'pwm2')
+        except subprocess.CalledProcessError:
+            assert 'profile-worker' in template.read_text()
+        else:
+            raise AssertionError('Failed reload ignored')
+        stop.assert_not_called()
+        save.assert_not_called()
+        replies.extend([stale, current])
+        fan.operate('save', 'pwm2')
+        assert events == ['daemon-reload', 'show', 'daemon-reload', 'show', 'is-enabled', 'is-active', 'start'], events
+        save.assert_called_once_with('pwm2', 50)
+        events.clear()
+        replies.append(current)
+        fan.operate('save', 'pwm2')
+        assert events == ['show', 'is-enabled', 'is-active', 'start'], events
+        for invalid in (stale, '', current.replace('=loaded', '=masked'), current.replace(str(template), '/other.service')):
+            events.clear()
+            stop.reset_mock()
+            save.reset_mock()
+            replies.extend([invalid, invalid])
+            try:
+                fan.operate('save', 'pwm2')
+            except ValueError as error:
+                assert 'systemd' in str(error)
+            else:
+                raise AssertionError('Unconfirmed unit reached activation')
+            assert events == ['show', 'daemon-reload', 'show']
+            stop.assert_not_called()
+            save.assert_not_called()
+print('PASS fan service reload retry, current instance reuse and stale definition refusal')
 
 with tempfile.TemporaryDirectory(prefix='loadlet-controls-') as tmp:
     base = Path(tmp)

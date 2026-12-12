@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.22.3
+
+- Check the loaded systemd fan service before reusing a saved profile. After a
+  failed reload, retry the reload even if the file on disk already matches.
+  If systemd still reports a stale or unexpected unit, leave the running fan
+  service and saved percentage untouched.
+- Users of optional fan controls should [update the root-owned fan-control
+  helper](docs/guide.md#optional-controls-installation-and-removal).
+
 ## 2.22.2
 
 - Keep profile switching and rollback independent of the panel's output

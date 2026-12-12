@@ -694,7 +694,7 @@ in a terminal to retry and see the failing step.
 
 ## Optional controls installation and removal
 
-The normal plugin installer does not change system files. For the 2.22.2
+The normal plugin installer does not change system files. For the 2.22.3
 profile fixes, update these helpers even if the panel is already up to date.
 To enable CPU/fan
 controls, review this source checkout and install its fixed adapters:
