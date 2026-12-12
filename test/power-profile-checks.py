@@ -6,6 +6,7 @@ import importlib.util
 import tempfile
 import base64
 import json
+import os
 import subprocess
 from unittest.mock import patch, Mock
 
@@ -14,6 +15,42 @@ loader = importlib.machinery.SourceFileLoader('power_profile', str(ROOT/'power-p
 spec = importlib.util.spec_from_loader(loader.name, loader)
 power = importlib.util.module_from_spec(spec)
 loader.exec_module(power)
+
+with tempfile.TemporaryDirectory() as directory:
+    # Closing the widget's end of stdout must not break either save or rollback.
+    store = Path(directory)
+    helper = store/'fan'
+    helper.write_text("""#!/usr/bin/python3 -I
+import sys
+if sys.argv[2] == 'pwm3' and sys.argv[1] == 'save':
+    sys.exit('injected hardware failure')
+print(sys.argv[1])
+""")
+    helper.chmod(0o700)
+    adapter = Mock(read_profile=lambda _: None)
+    with patch.object(power, 'STORE', store), patch.object(power, 'FANS', str(helper)), \
+         patch.object(power, 'fan_adapter', return_value=adapter), patch.object(power, 'cpu_snapshot', return_value={}), \
+         patch.object(power, 'restore_cpu'):
+        previous = power.validate({'fans': {'pwm2': 45}})
+        reader, writer = os.pipe()
+        os.close(reader)
+        original_stdout = os.dup(1)
+        try:
+            os.dup2(writer, 1)
+            os.close(writer)
+            power.apply(previous)
+            try:
+                power.apply({'fans': {'pwm3': 60}})
+            except ValueError as error:
+                assert str(error) == 'pwm3: injected hardware failure', error
+            else:
+                raise AssertionError('Fan failure ignored after disconnect')
+            assert json.loads((store/'active.json').read_text()) == previous
+            assert not (store/'recovery.json').exists()
+            power.apply(previous)
+        finally:
+            os.dup2(original_stdout, 1)
+            os.close(original_stdout)
 
 for bad in [{'cpu': {'boost': 1}}, {'fans': {'pwm1': 50}}, {'fans': {'pwm2': True}},
             {'cpu': {'maxMHz': -1}}, {'gpuFans': {'bad': 30}}, {'cpu': {'epp': 'shell'}}]:
@@ -56,9 +93,14 @@ with tempfile.TemporaryDirectory() as temp:
         assert power.cpu_snapshot()==before,'Failure restores prior CPU state'
         # Boot replay must not restart already-enabled motherboard fan workers.
         with patch.object(power.subprocess,'run') as calls,patch.object(power,'fan_adapter') as adapter:
-            power.apply({'fans':{'pwm2':42},'cpu':{'boost':False}},boot=True)
+            saved = power.validate({'fans':{'pwm2':42},'cpu':{'boost':False},
+                                    'gpuFans':{'nv.0000_01_00_0.fan0':50,'0000:02:00.0':60}})
+            power.atomic(power.STORE/'active.json', saved)
+            power.apply(saved,boot=True)
             adapter.assert_not_called()
-            assert not any(c.args[0][0]==power.FANS for c in calls.call_args_list)
+            calls.assert_not_called()
+            assert json.loads((power.STORE/'active.json').read_text()) == saved
+            assert (cpu/'cpufreq/boost').read_text() == '0'
 
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)
@@ -173,6 +215,17 @@ with tempfile.TemporaryDirectory() as temp:
             assert not (power.STORE/'auto.json').exists()
             assert not power.AUTO_STATUS.exists()
             assert apply.call_args.args[0] == prior
+            apply.reset_mock()
+            apply.side_effect = ValueError('profile rejected')
+            try:
+                power.configure_auto(payload)
+            except ValueError as error:
+                assert str(error) == 'profile rejected'
+            else:
+                raise AssertionError('Rejected automatic profile accepted')
+            apply.assert_called_once()
+            assert not (power.STORE/'auto.json').exists()
+            assert json.loads((power.STORE/'active.json').read_text()) == prior
         (power.STORE/'active.json').unlink()
         before = {'cpu-state': 'original'}
         with patch.dict(power.os.environ, {'SUDO_UID':'1000'}), patch.object(power, 'install_units'), \
@@ -256,18 +309,43 @@ with tempfile.TemporaryDirectory() as temp:
             raise AssertionError('Failed recovery accepted')
         cpu_restore.assert_called_once()
         assert gpu_stop.call_count==2
-        rollback, = (c for c in services.call_args_list if c.args[0] == [power.FANS, 'save', 'pwm2', '40'])
-        assert rollback.kwargs['env']['LOADLET_PROFILE_LOCK_OWNER'] == str(power.os.getpid())
+        assert not any(c.args[0][0] == power.FANS for c in services.call_args_list), 'Untouched fans must stay untouched'
         assert not any('enable' in c.args[0] for c in services.call_args_list),'Failed GPU stop must not start a replacement'
         recovery=json.loads((base/'recovery.json').read_text())
         assert recovery['previous']==prior and recovery['target']==power.validate({})
         assert len(recovery['errors'])==2
         try:
             power.apply({})
-        except ValueError as error:
+        except power.RecoveryRequired as error:
             assert 'Previous profile recovery' in str(error)
         else:
             raise AssertionError('Unresolved recovery overwritten')
+
+with tempfile.TemporaryDirectory() as directory:
+    store = Path(directory)
+    adapter = Mock(read_profile=lambda channel: 40)
+    with patch.object(power, 'STORE', store), patch.object(power, 'cpu_snapshot', return_value={}), \
+         patch.object(power, 'restore_cpu'), patch.object(power, 'fan_adapter', return_value=adapter), \
+         patch.object(power, 'run_fan', side_effect=[None, OSError('second fan failed'), None, None]) as fan:
+        try:
+            power.apply({'fans': {'pwm2': 50, 'pwm3': 65, 'pwm4': 70}})
+        except OSError as error:
+            assert str(error) == 'second fan failed'
+        else:
+            raise AssertionError('Partial fan failure ignored')
+        assert [call.args for call in fan.call_args_list] == [
+            ('save', 'pwm2', '50'), ('save', 'pwm3', '65'),
+            ('save', 'pwm3', '40'), ('save', 'pwm2', '40')]
+        assert not (store/'recovery.json').exists()
+
+with patch.object(power.sys, 'argv', ['power-profile', 'request', 'apply', 'e30=']), \
+     patch.object(power, 'request_run', return_value=subprocess.CompletedProcess([], 78, stderr='needs recovery')):
+    try:
+        power.main()
+    except power.RecoveryRequired as error:
+        assert str(error) == 'needs recovery' and power.RECOVERY_EXIT == 78
+    else:
+        raise AssertionError('Request wrapper lost the recovery status')
 with patch.object(power.subprocess,'run',return_value=subprocess.CompletedProcess([],0,stdout='not-found\n')) as services:
     power.stop_gpu('0000:01:00.0');assert services.call_count==1
 with patch.object(power.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,stdout='loaded\n'),subprocess.CalledProcessError(1,[]) ]):
@@ -300,6 +378,12 @@ with tempfile.TemporaryDirectory() as temp:
         assert applied == [(100, game), (120, idle)], applied
         assert power.auto_status()['gaming'] is False
         assert detection.running_games.call_count == 5
+        detection.running_games.side_effect = [[]]
+        power.atomic(base/'auto.json', {'uid': 1000, 'game': game, 'base': idle})
+        power.atomic(base/'recovery.json', {})
+        power.auto_worker()
+        assert power.auto_status()['error'] == 'automatic_apply_failed'
+        assert power.auto_status()['gaming'] is None
 print('PASS power profiles: validation, CPU rollback, boot replay, stale/failed automation, startup rollback, manual override, worker/game grace; no real writes')
 
 with tempfile.TemporaryDirectory() as directory:

@@ -127,13 +127,18 @@ def stop_unit(unit, disable=False):
 
 
 def install_profile_unit():
-    Path('/etc/systemd/system/loadlet-fan-profile@.service').write_text(
+    path = Path('/etc/systemd/system/loadlet-fan-profile@.service')
+    definition = (
         '[Unit]\nDescription=Loadlet saved fan output for %i\n'
         'After=systemd-modules-load.service\nStartLimitIntervalSec=0\n\n'
         '[Service]\nType=notify\nTimeoutStartSec=10\nExecStart='+SELF+' profile-worker %i\n'
         'ExecStopPost='+SELF+' recover-profile %i\n'
         'Restart=on-failure\nRestartSec=5\nTimeoutStopSec=5\n\n'
         '[Install]\nWantedBy=multi-user.target\n')
+    # A single profile can save many outputs through this shared template.
+    if path.exists() and path.read_text() == definition:
+        return
+    path.write_text(definition)
     subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True, timeout=15)
 
 
@@ -688,8 +693,9 @@ def operate(action, channel):
         install_profile_unit()
         with switching(channel):
             previous = read_profile(channel)
-            was_enabled = subprocess.run(['/usr/bin/systemctl', 'is-enabled', '--quiet', profile_unit],
-                                         check=False, timeout=15).returncode == 0
+            enabled = subprocess.run(['/usr/bin/systemctl', 'is-enabled', profile_unit],
+                                     check=False, timeout=15, capture_output=True, text=True)
+            was_enabled = enabled.returncode == 0
             was_active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', profile_unit],
                                         check=False, timeout=15).returncode == 0
             try:
@@ -699,7 +705,9 @@ def operate(action, channel):
                 stop_unit(profile_unit)
                 restore(channel)
                 save_profile(channel, percent)
-                subprocess.run(['/usr/bin/systemctl', 'enable', '--now', profile_unit], check=True, timeout=15)
+                # Re-enabling an already persistent unit forces a full manager reload.
+                start = ['start'] if was_enabled and enabled.stdout.strip() == 'enabled' else ['enable', '--now']
+                subprocess.run(['/usr/bin/systemctl', *start, profile_unit], check=True, timeout=15)
             except BaseException as failure:
                 errors = []
                 try:

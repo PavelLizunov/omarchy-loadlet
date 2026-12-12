@@ -6,7 +6,7 @@ an automatic build on enablement. The native Omarchy add/update flow obtains it
 with the QML and Python helpers from this public repository.
 
 The distributed executable was rebuilt from `activity-sampler.cpp`,
-`DiagnosticJournal.h`, `FastDiagnostics.h`, `MemoryWatch.h` and Makefile using
+`DiagnosticJournal.h`, `FastDiagnostics.h`, `MemoryWatch.h`, `ProcessNetwork.h` and Makefile using
 GCC 16.2.1 20260810 on Linux x86_64. Version2.19.0 adds an explicitly requested
 memory snapshot to the existing reader. It inherits the 2.18.9 driver-mapping
 lifetime repair and laptop corrections; see [historical resource evidence](resource-simplification-20261030.md)
@@ -38,6 +38,9 @@ The provenance records the updated Makefile hash.
 Per-process TCP readings add `ProcessNetwork.h` to the sampler build. The
 existing reader serves this optional panel request via Linux socket diagnostics
 and procfs. The distribution includes the rebuilt executable.
+
+GPU telemetry runs in a bounded child of the native reader. When a driver call
+stalls, the reader can still serve CPU, memory and process samples.
 
 ## Runtime compatibility
 

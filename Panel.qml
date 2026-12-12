@@ -121,8 +121,8 @@ Panel {
         captureInterval: activity.captureAppliedInterval,
         heatThreshold: activity.heatThreshold,
         productName: "Loadlet",
-        iconRevision: "2.22.1",
-        implementationRevision: "process-network-subtotals-v1",
+        iconRevision: "2.22.2",
+        implementationRevision: "profile-recovery-gpu-timeout-v1",
         memoryWatchEvents: memoryCleanup.watch.events.length,
         memoryWatchNotifications: memoryCleanup.watch.notificationsEnabled,
         memoryWatching: memoryCleanup.watch.running,
@@ -1604,7 +1604,7 @@ Panel {
           width:parent.width;height:visible ? Style.font.caption+Style.spacing.sm : 0
           text:root.t(powerProfiles.statusKey)
           textFormat:Text.PlainText;elide:Text.ElideRight
-          color:powerProfiles.statusKey==="profile_failed" ? root.urgent : root.dim
+          color:powerProfiles.statusError ? root.urgent : root.dim
           font.family:Style.font.family;font.pixelSize:Style.font.caption
         }
         Loader {

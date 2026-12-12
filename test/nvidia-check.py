@@ -10,19 +10,20 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLER = Path(os.environ.get('ACTIVITY_TEST_SAMPLER', ROOT / 'activity-sampler'))
 
 
-def frame(process):
+def frame(process, kind='gpus'):
     data = b''
+    end = b'snapshot-end\t' + kind.encode() + b'\n'
     deadline = time.monotonic() + 3
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        while not data.endswith(b'snapshot-end\tgpus\n'):
+        while not data.endswith(end):
             remaining = deadline - time.monotonic()
-            assert remaining > 0 and selector.select(remaining), 'GPU frame timed out'
+            assert remaining > 0 and selector.select(remaining), f'{kind} frame timed out'
             chunk = os.read(process.stdout.fileno(), 16384)
             assert chunk, 'Reader exited before frame completed'
             data += chunk
             assert len(data) <= 262144
-    assert b'schema\tactivity-gpus\t1\n' in data
+    assert b'schema\tactivity-' + kind.encode() + b'\t1\n' in data
     return data
 
 
@@ -50,12 +51,17 @@ with tempfile.TemporaryDirectory() as directory:
 #include <cstdio>
 #include <cstdlib>
 #include <sys/eventfd.h>
+#include <unistd.h>
 extern "C" {
 void logcall(const char *s) { auto f=fopen(getenv("NVML_LOG"),"a"); if(f){fputs(s,f);fclose(f);} }
 // Model a driver resource lost on unloading: the provider must not reload it per sample.
 __attribute__((constructor)) void mapped() { eventfd(0,EFD_CLOEXEC);logcall("map\\n"); }
 __attribute__((destructor)) void unmapped() { logcall("unmap\\n"); }
-int nvmlInitWithFlags(unsigned f) { logcall(f==0?"init0\\n":"bad\\n"); return 0; }
+int nvmlInitWithFlags(unsigned f) {
+    logcall(f==0?"init0\\n":"bad\\n");
+    if (getenv("NVML_STALL")) sleep(30);
+    return 0;
+}
 int nvmlShutdown() { logcall("stop\\n"); return 0; }
 int nvmlDeviceGetHandleByPciBusId_v2(const char*,void** d) { *d=(void*)1; return 0; }
 int nvmlDeviceGetName(void*,char* s,unsigned n) { snprintf(s,n,"Fixture"); return 0; }
@@ -112,10 +118,13 @@ int nvmlDeviceGetFanSpeedRPM(void*, FanSpeed* info) {
             request(status)
             assert not log.exists(), 'Inactive/unknown NVIDIA must not initialize NVML'
         assert b'Fixture\t12\t20\t100' in request('active')
-        steady_fds = len(list(Path(f'/proc/{process.pid}/fd').iterdir()))
+        worker, = Path(f'/proc/{process.pid}/task/{process.pid}/children').read_text().split()
+        def fd_counts():
+            return [len(list(Path(f'/proc/{pid}/fd').iterdir())) for pid in (process.pid, worker)]
+        steady_fds = fd_counts()
         for _ in range(24):
             assert b'Fixture\t12\t20\t100' in request('active')
-            assert len(list(Path(f'/proc/{process.pid}/fd').iterdir())) == steady_fds, 'FD growth across samples'
+            assert fd_counts() == steady_fds, 'FD growth across samples'
         calls = log.read_text()
         assert calls == 'map\n' + 'init0\nstop\n' * 25, 'One mapping, balanced per-sample sessions'
         request('suspended')
@@ -153,4 +162,39 @@ int nvmlDeviceGetFanSpeedRPM(void*, FanSpeed* info) {
     assert rows[2][7:15] == ['', 'unknown', '', '25', '95', '1', '', '']
     assert 'fan\tnvidia/0000:01:00.0/fan0\tFixture\tfan1\t120\tpercent\tgpu\tFixture\t0000:01:00.0' in data
     assert 'fan\tnvidia/0000:01:00.0/fan1\tFixture\tfan2\t1700\trpm\tgpu\tFixture\t0000:01:00.0' in data
-    print('PASS NVIDIA: headless discovery, driver/power admission, per-fan telemetry, balanced sessions and stable FDs')
+    log.unlink()
+    (base / 'proc/meminfo').write_text('MemTotal: 4096 kB\nMemAvailable: 2048 kB\n')
+    hwmon = base / 'sys/class/hwmon/hwmon0'
+    hwmon.mkdir(parents=True)
+    (hwmon / 'name').write_text('k10temp\n')
+    (hwmon / 'temp1_input').write_text('42000\n')
+    with subprocess.Popen([str(SAMPLER), '--activity-reader'], env=dict(env, NVML_STALL='1'),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            def stalled_request(kind):
+                process.stdin.write(kind.encode() + b'\n')
+                process.stdin.flush()
+                return frame(process, kind)
+
+            process.stdin.write(b'gpus\n')
+            process.stdin.flush()
+            deadline = time.monotonic() + 2
+            while not log.exists() or 'init0\n' not in log.read_text():
+                assert time.monotonic() < deadline, 'The driver fixture never started'
+                time.sleep(0.005)
+            contender = subprocess.run([str(SAMPLER), '--activity-gpus'], env=env,
+                                       capture_output=True, timeout=3, check=True)
+            assert b'\ngpu\t' not in contender.stdout, 'A second reader must not enter a busy driver'
+            assert b'\ngpu\t' not in frame(process), 'A stalled GPU must be unavailable'
+            assert b'\nmemory\t4096\t2048\t' in stalled_request('resources')
+            stalled_request('processes')
+            assert b'\t42000\t' in stalled_request('sensors'), 'CPU sensors must survive a stalled GPU'
+            assert b'\ngpu\t' not in stalled_request('gpus')
+            assert log.read_text() == 'map\ninit0\n', 'A timeout must back off before a new driver call'
+            process.stdin.close()
+            assert process.wait(timeout=3) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=3)
+    print('PASS NVIDIA: power admission, per-fan telemetry, stable sessions and GPU stall isolation')

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.22.2
+
+- Keep profile switching and rollback independent of the panel's output
+  connection. If a rollback is incomplete, Loadlet points to **Profiles →
+  Original control**. Rollback only revisits fan channels it attempted to change.
+- Restore the CPU profile at boot even when the GPU driver is still loading.
+  Saved fan services start independently. Reuse enabled services and avoid
+  reloading systemd for each identical fan template.
+- Keep CPU, memory and process readings available when GPU telemetry stalls.
+  Skip storage entries hidden by overlay mounts.
+- Update the optional system helpers to get the profile fixes. See the
+  [control setup instructions](docs/guide.md#optional-controls-installation-and-removal).
+
 ## 2.22.1
 
 - Fix profile changes that disable CPU boost on drivers with both global and

@@ -100,6 +100,7 @@
   "profile_restore": "原始控制",
   "profile_pending": "正在应用配置…",
   "profile_applied": "配置已应用",
+  "profile_recovery": "回滚未完成。请选择「配置」→「原始控制」。",
   "profile_failed": "无法应用配置，请检查驱动支持或身份验证。",
   "profile_saved": "配置已保存",
   "col_gpu": "GPU %",

@@ -2,7 +2,7 @@
 class FastDiagnostics {
 public:
   FastDiagnostics(Paths paths, ResourceCollector &resources, ProcessCollector &processes,
-                  ThermalCollector &thermals, GpuCollector &gpus)
+                  ThermalCollector &thermals, GpuReader &gpus)
       : paths_(paths), resources_(resources), processes_(processes), thermals_(thermals), gpus_(gpus),
         journal_(paths, "diagnostics", 224*1024*1024, 24*60*60, 5),
         rollup_(paths, "diagnostics-rollup", 32*1024*1024, 7*24*60*60, 5) {}
@@ -134,7 +134,7 @@ private:
   ResourceCollector &resources_;
   ProcessCollector &processes_;
   ThermalCollector &thermals_;
-  GpuCollector &gpus_;
+  GpuReader &gpus_;
   DiagnosticJournal journal_, rollup_;
   int interval_=500,gpu_interval_=2000;
   std::string session_;

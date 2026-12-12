@@ -138,6 +138,7 @@ Column {
     if (editorOpen && !draft.id) selectProfile(selectedId)
   }
   property string statusKey: ""
+  readonly property bool statusError: statusKey==="profile_failed" || statusKey==="profile_invalid" || statusKey==="profile_recovery"
   property string pendingId: ""
   property string pendingPayload: ""
   property string operation: "apply"
@@ -346,13 +347,15 @@ Column {
     onExited:function(code){
       deadline.stop()
       if(root.operationExpired){root.statusKey="profile_failed";return}
-      root.statusKey=code===0 ? "profile_applied" : "profile_failed"
-      if(code===0){
-        root.statusKey=root.operation==="auto-off" ? "profile_auto_stopped" : root.operation==="auto-config" ? "profile_auto_started" : "profile_applied"
-        if(root.operation==="apply" || root.operation==="restore")root.saveSettings({activePowerProfile:root.operation==="restore"?"":root.pendingId,autoGameProfiles:false})
-        else root.saveSettings(root.operation==="auto-config" ? {autoGameProfiles:true,autoGameBaseProfile:root.pendingBaseId} : {autoGameProfiles:false,activePowerProfile:root.automaticBaseId})
-        root.applied();root.refreshStatus()
+      if(code!==0){
+        root.statusKey=code===78 ? "profile_recovery" : "profile_failed"
+        return
       }
+      if(statusProcess.running) root.statusSuperseded=true
+      root.statusKey=root.operation==="auto-off" ? "profile_auto_stopped" : root.operation==="auto-config" ? "profile_auto_started" : "profile_applied"
+      if(root.operation==="apply" || root.operation==="restore")root.saveSettings({activePowerProfile:root.operation==="restore"?"":root.pendingId,autoGameProfiles:false})
+      else root.saveSettings(root.operation==="auto-config" ? {autoGameProfiles:true,autoGameBaseProfile:root.pendingBaseId} : {autoGameProfiles:false,activePowerProfile:root.automaticBaseId})
+      root.applied();root.refreshStatus()
     }
   }
   Timer {
@@ -457,7 +460,7 @@ Column {
   Text {
     width:parent.width;visible:root.statusKey!==""
     text:root.t(root.statusKey);textFormat:Text.PlainText;wrapMode:Text.Wrap
-    color:root.statusKey==="profile_failed" || root.statusKey==="profile_invalid" ? Host.Color.urgent:root.foreground
+    color:root.statusError ? Host.Color.urgent:root.foreground
     font.family:Style.font.family;font.pixelSize:Style.font.caption
   }
   SvgButton {
@@ -715,7 +718,7 @@ Column {
         objectName:"profileEditorStatus"
         width:parent.width;visible:root.statusKey!==""
         text:root.t(root.statusKey);textFormat:Text.PlainText;wrapMode:Text.Wrap
-        color:root.statusKey==="profile_invalid" || root.statusKey==="profile_failed" ? Host.Color.urgent : root.foreground
+        color:root.statusError ? Host.Color.urgent : root.foreground
         font.family:Style.font.family;font.pixelSize:Style.font.caption
       }
       Row {

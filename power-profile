@@ -26,6 +26,11 @@ FANS = '/usr/local/lib/loadlet/fan-control'
 POWER_UNIT = 'loadlet-power-profile.service'
 AUTO_UNIT = 'loadlet-auto-game.service'
 AUTO_STATUS = Path('/run/loadlet-auto-game/status.json')
+RECOVERY_EXIT = 78
+
+
+class RecoveryRequired(ValueError):
+    """A saved transaction needs explicit restoration before another apply."""
 
 
 def policies():
@@ -271,20 +276,32 @@ def recover_step(errors, name, action):
 
 
 def run_fan(*args, timeout=45):
-    subprocess.run([FANS, *args], check=True, timeout=timeout,
-                   env=dict(os.environ, LOADLET_PROFILE_LOCK_OWNER=str(os.getpid())))
+    # A disappearing bar can close the request pipes mid-transaction. A failed
+    # flush of "saved" or "restored" must not turn a successful rollback into exit 120.
+    try:
+        subprocess.run([FANS, *args], check=True, timeout=timeout,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                       env=dict(os.environ, LOADLET_PROFILE_LOCK_OWNER=str(os.getpid())))
+    except subprocess.CalledProcessError as failure:
+        detail = (failure.stderr or b'').decode(errors='replace').strip()
+        if detail:
+            raise ValueError(f'{args[1]}: {detail}') from failure
+        raise
 
 
 def apply(value, boot=False, manual=False):
     value = validate(value)
     if (STORE/'recovery.json').exists():
-        raise ValueError('Previous profile recovery is incomplete; restore original control first')
+        raise RecoveryRequired('Previous profile recovery is incomplete; restore original control first')
     auto_path = STORE/'auto.json'
     automatic = json.loads(auto_path.read_text()) if manual and auto_path.exists() else None
     original = STORE/'original-cpu.json'
     previous = cpu_snapshot()
     previous_profile = json.loads((STORE/'active.json').read_text()) if (STORE/'active.json').exists() else {}
-    previous_gpus, target_gpus = previous_profile.get('gpuFans', {}), value['gpuFans']
+    # At boot systemd starts saved fan services independently. The CPU must not
+    # wait for a GPU driver or restart a service in the same boot transaction.
+    previous_gpus = {} if boot else previous_profile.get('gpuFans', {})
+    target_gpus = {} if boot else value['gpuFans']
     old_units = {bus for bus in previous_gpus if re.fullmatch(PCI_ID, bus)}
     changed_channels = set() if boot else set(value['fans']) | set(previous_profile.get('fans', {}))
     adapter = fan_adapter() if changed_channels or target_gpus or previous_gpus else None
@@ -306,18 +323,23 @@ def apply(value, boot=False, manual=False):
     atomic(STORE/'recovery.json', recovery)
     new_units = {bus for bus in target_gpus if re.fullmatch(PCI_ID, bus)}
     stopping_auto = False
+    touched_fans = []
+    touched_units = set()
     try:
         if value['cpu'] or previous_profile.get('cpu'):
             restore_cpu(baseline)
         if value['cpu']:
             apply_cpu(value['cpu'])
         for bus in sorted(old_units | new_units):
+            touched_units.add(bus)
             stop_gpu(bus)
         if not boot:
             outputs = value['fans'] | {key: target_gpus[key] for key in gpu_channels & target_gpus.keys()}
             for channel in sorted(changed_channels - outputs.keys()):
+                touched_fans.append(channel)
                 run_fan('restore', channel)
             for channel, percent in outputs.items():
+                touched_fans.append(channel)
                 run_fan('save', channel, str(percent))
         atomic(STORE/'active.json', value)
         for bus in sorted(new_units):
@@ -329,13 +351,14 @@ def apply(value, boot=False, manual=False):
     except BaseException as failure:
         errors = []
         recover_step(errors, 'CPU', lambda: restore_cpu(previous))
-        for channel, percent in prior_fans.items():
-            args = ['restore', channel] if percent is None else ['save', channel, str(percent)]
-            recover_step(errors, channel, lambda args=args: run_fan(*args))
         stopped = set()
-        for bus in sorted(old_units | new_units):
+        for bus in sorted(touched_units):
             if recover_step(errors, bus, lambda bus=bus: stop_gpu(bus)):
                 stopped.add(bus)
+        for channel in reversed(touched_fans):
+            percent = prior_fans[channel]
+            args = ['restore', channel] if percent is None else ['save', channel, str(percent)]
+            recover_step(errors, channel, lambda args=args: run_fan(*args))
         saved = recover_step(errors, 'profile state', lambda: atomic(STORE/'active.json', previous_profile)
                              if previous_profile else (STORE/'active.json').unlink(missing_ok=True))
         if saved:
@@ -348,7 +371,7 @@ def apply(value, boot=False, manual=False):
         if errors:
             recovery['errors'] = errors
             atomic(STORE/'recovery.json', recovery)
-            raise ValueError('Profile failed; recovery incomplete: ' + '; '.join(errors)) from failure
+            raise RecoveryRequired('Profile failed; recovery incomplete: ' + '; '.join(errors)) from failure
         (STORE/'recovery.json').unlink(missing_ok=True)
         raise
     (STORE/'recovery.json').unlink()
@@ -430,6 +453,8 @@ def auto_worker():
                     break
                 config = json.loads((STORE/'auto.json').read_text())
                 target = config['game'] if gaming else config['base']
+                if (STORE/'recovery.json').exists():
+                    raise RecoveryRequired('Previous profile recovery is incomplete')
                 active = json.loads((STORE/'active.json').read_text()) if (STORE/'active.json').exists() else None
                 if active != target:
                     apply(target)
@@ -473,9 +498,11 @@ def configure_auto(payload):
     adapter = fan_adapter() if not prior and (target['fans'] or explicit_gpu_channels) else None
     before_fans = {channel: adapter.read_profile(channel) for channel in target['fans']} if adapter else {}
     before_gpu_fans = {channel: adapter.read_profile(channel) for channel in explicit_gpu_channels} if adapter else {}
-    atomic(STORE/'auto.json', {'uid': uid, 'game': game, 'base': base})
+    committed = False
     try:
+        atomic(STORE/'auto.json', {'uid': uid, 'game': game, 'base': base})
         apply(target)
+        committed = True
         subprocess.run(['/usr/bin/systemctl', 'enable', 'loadlet-power-profile.service'], check=True, timeout=15)
         subprocess.run(['/usr/bin/systemctl', 'enable', '--now', 'loadlet-auto-game.service'], check=True, timeout=15)
         publish_auto(gaming)
@@ -488,9 +515,12 @@ def configure_auto(payload):
             recover_step(errors, 'automatic service', lambda: subprocess.run(
                 ['/usr/bin/systemctl', 'disable', '--now', 'loadlet-auto-game.service'], check=True, timeout=20))
             recover_step(errors, 'automatic status', lambda: AUTO_STATUS.unlink(missing_ok=True))
-        if prior:
+        if not committed and not errors:
+            # apply() already rolled back its own writes, or rejected the request.
+            raise
+        if committed and prior:
             recover_step(errors, 'previous profile', lambda: apply(prior))
-        else:
+        elif committed:
             recover_step(errors, 'previous fans', lambda: apply(
                 {'cpu': {},
                  'fans': {c: p for c, p in before_fans.items() if p is not None},
@@ -504,7 +534,7 @@ def configure_auto(payload):
             if not (STORE/'recovery.json').exists():
                 atomic(STORE/'recovery.json', {'previous': prior or {}, 'target': target,
                                               'cpu': before_cpu, 'fans': before_fans | before_gpu_fans, 'errors': errors})
-            raise ValueError('Automatic setup failed; recovery incomplete: ' + '; '.join(errors)) from failure
+            raise RecoveryRequired('Automatic setup failed; recovery incomplete: ' + '; '.join(errors)) from failure
         raise
 
 
@@ -576,6 +606,8 @@ def main():
         if result.returncode and ('a password is required' in result.stderr or 'not allowed to execute' in result.stderr):
             request_run(['/usr/bin/pkexec', FANS, 'unlock', str(os.getuid())], 60).check_returncode()
             result = request_run(['/usr/bin/sudo', '-n', '--', *command], 300)
+        if result.returncode == RECOVERY_EXIT:
+            raise RecoveryRequired(result.stderr.strip() or 'Profile recovery incomplete')
         if result.returncode:
             raise ValueError(result.stderr.strip() or 'Profile command failed')
         if hasattr(result, 'stdout') and result.stdout:
@@ -654,4 +686,4 @@ if __name__ == '__main__':
         main()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
-        sys.exit(1)
+        sys.exit(RECOVERY_EXIT if isinstance(error, RecoveryRequired) else 1)

@@ -686,9 +686,17 @@ settings after boot and per-channel services restore saved fan outputs.
 **Original control** restores the captured CPU settings and releases the fan
 overrides managed by the active named profile.
 
+If Loadlet reports an incomplete rollback, open **Profiles → Original control**,
+wait for restoration to finish, then reapply your preset. This also turns off
+automatic game switching. The presets remain saved. If restoration fails, keep
+the recovery files in place. Run `/usr/local/lib/loadlet/power-profile request restore`
+in a terminal to retry and see the failing step.
+
 ## Optional controls installation and removal
 
-The normal plugin installer does not change system files. To enable CPU/fan
+The normal plugin installer does not change system files. For the 2.22.2
+profile fixes, update these helpers even if the panel is already up to date.
+To enable CPU/fan
 controls, review this source checkout and install its fixed adapters:
 
 ```sh
@@ -791,12 +799,17 @@ Frames are bounded to 256 KiB before emission. Over-capacity input is rejected,
 not shown as a partial process inventory. The reader also bounds directory
 enumeration and input records. The panel clears unavailable data and retries.
 
+GPU collection runs in one child of the native reader. If collection exceeds
+400 ms, GPU readings become unavailable and the reader resumes processing other
+requests. It waits at least 30 seconds before retrying and only retries after
+the previous child has exited. A kernel-stalled request also prevents another
+reader from entering the same GPU collection after reload. The child holds no
+history locks or shell pipes.
+
 NVIDIA queries require `runtime_status=active`; each sample uses normal NVML
 initialization and shuts down that session afterward. The driver library stays
-mapped until reader destruction: unloading/reloading it per sample accumulated
-eventfds on the observed driver. This retains about20MiB of additional resident
-driver memory in the short local probe, mostly anonymous memory, not a measured
-continuing allocation per sample. NO_ATTACH
+mapped for the lifetime of the GPU child. Unloading and reloading it each sample
+accumulated eventfds on the observed driver. NO_ATTACH
 is not used because it can make an active GPU unavailable to PCI-bus handle lookup. Unknown power state skips NVIDIA
 telemetry. AMD/Intel devices reported as suspended are not queried for dynamic
 sysfs readings. These gates

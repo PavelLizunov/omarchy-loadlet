@@ -20,6 +20,16 @@ def load(name, path):
 
 fan = load('fan_fixture', ROOT/'fan-control')
 report = load('report_fixture', ROOT/'activity-report')
+with tempfile.TemporaryDirectory() as directory:
+    template = Path(directory)/'fan.service'
+    with patch.object(fan, 'Path', return_value=template), patch.object(fan.subprocess, 'run') as services:
+        fan.install_profile_unit()
+        fan.install_profile_unit()
+        services.assert_called_once_with(['/usr/bin/systemctl', 'daemon-reload'], check=True, timeout=15)
+        template.write_text('older unit')
+        fan.install_profile_unit()
+        assert services.call_count == 2
+
 with tempfile.TemporaryDirectory(prefix='loadlet-controls-') as tmp:
     base = Path(tmp)
     fan.PROFILES = base/'profiles'
@@ -134,6 +144,13 @@ with tempfile.TemporaryDirectory(prefix='loadlet-controls-') as tmp:
             raise AssertionError('Failed fan activation accepted')
         assert saved_outputs==[20,80],'Rejected output must not replace the saved choice'
         assert any(c.args[0][1]=='start' for c in calls.call_args_list)
+        calls.reset_mock()
+        calls.side_effect = None
+        calls.return_value = subprocess.CompletedProcess([], 0, stdout='enabled\n')
+        with redirect_stdout(io.StringIO()):
+            fan.main()
+        assert calls.call_args.args[0] == ['/usr/bin/systemctl', 'start', fan.PROFILE_UNIT.format('pwm2')]
+        assert not any(c.args[0][1] == 'enable' for c in calls.call_args_list)
     (fan.PROFILES/'pwm2.json').write_text('{"percent":80}')
     with patch.object(fan,'channel_files',return_value=(pwm,mode)), \
          patch.object(fan,'switching',return_value=nullcontext()) as lock,patch.object(fan,'restore') as restore, \

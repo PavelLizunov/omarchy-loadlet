@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <fstream>
 #include <fcntl.h>
+#include <functional>
 #include <ctime>
 #include <sys/file.h>
 #include <poll.h>
@@ -21,6 +22,7 @@
 #include <iostream>
 #include <iterator>
 #include <linux/inet_diag.h>
+#include <linux/magic.h>
 #include <linux/rtnetlink.h>
 #include <linux/sock_diag.h>
 #include <linux/tcp.h>
@@ -34,7 +36,10 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
+#include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/prctl.h>
+#include <sys/wait.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -1620,6 +1625,14 @@ private:
     return !left.source.empty() && left.source == right.source;
   }
 
+  static bool IsOverlayMount(const std::string &path) {
+    // The mount table can list a local filesystem hidden beneath an overlay.
+    // Its visible path reports the overlay's backing storage instead.
+    struct statfs values{};
+    return statfs(path.c_str(), &values) == 0 &&
+           values.f_type == OVERLAYFS_SUPER_MAGIC;
+  }
+
   std::vector<Volume> VolumesFromMounts() const {
     std::vector<Volume> volumes;
     Volume root;
@@ -1642,7 +1655,8 @@ private:
         continue;
       }
       if (path.empty() || !IsLocalFsType(entry->mnt_type) ||
-          IsSkippedMountpoint(path) || HasBindOption(entry->mnt_opts))
+          IsSkippedMountpoint(path) || HasBindOption(entry->mnt_opts) ||
+          IsOverlayMount(path))
         continue;
       Volume volume;
       volume.path = path;
@@ -2597,6 +2611,165 @@ private:
 
 };
 
+class GpuReader {
+public:
+  explicit GpuReader(const Paths &paths) : paths_(paths) {}
+
+  ~GpuReader() {
+    if (channel_ >= 0) {
+      shutdown(channel_, SHUT_WR);
+      char unused;
+      Receive(&unused, 1, Clock::now() + std::chrono::milliseconds(50));
+    }
+    Stop();
+  }
+
+  void Collect(std::ostream &output, bool sensors = false, bool diagnostic = false) {
+    if (channel_ < 0 && Reaped() && Clock::now() >= retry_at_) Start();
+    if (channel_ >= 0) {
+      const char request = sensors ? 's' : diagnostic ? 'd' : 'g';
+      const auto deadline = Clock::now() + std::chrono::milliseconds(400);
+      std::uint32_t size = 0;
+      if (send(channel_, &request, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1 &&
+          Receive(&size, sizeof(size), deadline)) {
+        if (size == kCapacityError) { input_overflow = true; return; }
+        if (size <= kFrameLimit) {
+          std::string data(size, '\0');
+          if (Receive(data.data(), size, deadline)) { output << data; return; }
+        }
+      }
+      Stop();
+    }
+    Unavailable(output, sensors);
+  }
+
+private:
+  static constexpr std::uint32_t kCapacityError = UINT32_MAX;
+  Paths paths_;
+  pid_t child_ = -1;
+  int channel_ = -1;
+  Clock::time_point retry_at_{};
+
+  void Unavailable(std::ostream &output, bool sensors) const {
+    if (!sensors)
+      output << "schema\tactivity-gpus\t1\nsample\t" << UptimeSample(paths_) << '\n';
+  }
+
+  bool Reaped() {
+    if (child_ < 0) return true;
+    const auto result = waitpid(child_, nullptr, WNOHANG);
+    if (result != child_ && !(result < 0 && errno == ECHILD)) return false;
+    child_ = -1;
+    return true;
+  }
+
+  void Stop() {
+    if (channel_ >= 0) {
+      close(channel_);
+      channel_ = -1;
+    }
+    if (!Reaped()) kill(child_, SIGKILL);
+    retry_at_ = Clock::now() + std::chrono::seconds(30);
+  }
+
+  void Start() {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
+      Stop();
+      return;
+    }
+    const auto parent = getpid();
+    child_ = fork();
+    if (child_ == 0) {
+      close(pair[0]);
+      _exit(Worker(pair[1], parent));
+    }
+    close(pair[1]);
+    channel_ = pair[0];
+    if (child_ < 0) Stop();
+  }
+
+  bool Receive(void *data, std::size_t remaining, Clock::time_point deadline) const {
+    auto *next = static_cast<char *>(data);
+    while (remaining > 0) {
+      const auto timeout = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+      if (timeout.count() <= 0) return false;
+      pollfd ready{channel_, POLLIN, 0};
+      const auto result = poll(&ready, 1, static_cast<int>(timeout.count()));
+      if (result < 0 && errno == EINTR) continue;
+      if (result <= 0) return false;
+      const auto count = recv(channel_, next, remaining, MSG_DONTWAIT);
+      if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+      if (count <= 0) return false;
+      next += count;
+      remaining -= static_cast<std::size_t>(count);
+    }
+    return true;
+  }
+
+  static bool Send(int channel, const void *data, std::size_t remaining) {
+    auto *next = static_cast<const char *>(data);
+    while (remaining > 0) {
+      const auto count = send(channel, next, remaining, MSG_NOSIGNAL);
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) return false;
+      next += count;
+      remaining -= static_cast<std::size_t>(count);
+    }
+    return true;
+  }
+
+  int ClaimGpuRequest() const {
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::snprintf(address.sun_path + 1, sizeof(address.sun_path) - 1, "loadlet-gpu-%u-%zx",
+                  static_cast<unsigned>(getuid()), std::hash<std::string>{}(paths_.sys));
+    const int claim = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (claim < 0) return -1;
+    // A task stuck in the kernel holds this address even after a reader reload.
+    if (bind(claim, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0)
+      return claim;
+    close(claim);
+    return -1;
+  }
+
+  int Worker(int channel, pid_t parent) const {
+    constexpr int worker_channel = STDERR_FILENO + 1;
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent ||
+        dup2(channel, worker_channel) < 0 || close_range(worker_channel + 1, UINT_MAX, 0) != 0)
+      return 1;
+    prctl(PR_SET_NAME, "loadlet-gpu");
+    // A stuck driver must not hold the reader's journal locks or the shell's pipes.
+    const int discard = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (discard < 0 || dup2(discard, STDIN_FILENO) < 0 || dup2(discard, STDOUT_FILENO) < 0 ||
+        dup2(discard, STDERR_FILENO) < 0) return 1;
+    close(discard);
+
+    GpuCollector collector(paths_);
+    char request = 0;
+    for (;;) {
+      const auto count = recv(worker_channel, &request, 1, 0);
+      if (count < 0 && errno == EINTR) continue;
+      if (count != 1) return 0;
+      FrameBuffer frame;
+      std::ostream output(&frame);
+      input_overflow = false;
+      const bool sensors = request == 's';
+      const int claim = ClaimGpuRequest();
+      if (claim >= 0) {
+        collector.Collect(output, sensors, request == 'd');
+        close(claim);
+      } else {
+        Unavailable(output, sensors);
+      }
+      const auto size = frame.exceeded || input_overflow ? kCapacityError :
+          static_cast<std::uint32_t>(frame.data.size());
+      if (!Send(worker_channel, &size, sizeof(size)) ||
+          (size != kCapacityError && !Send(worker_channel, frame.data.data(), size))) return 0;
+    }
+  }
+};
+
 #include "FastDiagnostics.h"
 #include "MemoryWatch.h"
 #include "ProcessNetwork.h"
@@ -2685,7 +2858,7 @@ private:
   ProcessCollector processes_;
   ThermalCollector thermals_;
   StorageCollector storage_;
-  GpuCollector gpus_;
+  GpuReader gpus_;
   DiagnosticJournal journal_;
   DiagnosticJournal sensor_journal_;
   FastDiagnostics fast_;

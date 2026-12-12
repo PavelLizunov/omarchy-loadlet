@@ -8,6 +8,7 @@ from contextlib import redirect_stderr
 import io
 import os
 from pathlib import Path
+import re
 import signal
 import stat as file_mode
 import subprocess
@@ -18,6 +19,20 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLER = Path(os.environ.get('ACTIVITY_TEST_SAMPLER', ROOT / 'activity-sampler'))
+
+def mount_path(field):
+    return re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), field)
+
+overlay_paths = {mount_path(fields[1]) for line in Path('/proc/self/mounts').read_text().splitlines()
+                 if (fields := line.split())[2] == 'overlay' and fields[1] != '/'}
+if overlay_paths:
+    storage = subprocess.check_output([str(SAMPLER), '--activity-storage'], text=True, timeout=5)
+    storage_paths = {line.split('\t')[1] for line in storage.splitlines() if line.startswith('storage\t')}
+    for path in storage_paths.intersection(overlay_paths):
+        filesystem = subprocess.check_output(['stat', '-f', '-c', '%T', '--', path], text=True, timeout=5)
+        assert filesystem.strip() != 'overlayfs', storage
+    print('PASS storage ignores local filesystem entries hidden by an overlay')
+
 loader = importlib.machinery.SourceFileLoader('process_signal', str(ROOT / 'process-signal'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 helper = importlib.util.module_from_spec(spec)

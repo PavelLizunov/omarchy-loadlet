@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
   "platform": "linux-x86_64",
-  "sourceBaseCommit": "41a3c3e27a659213c52bf29cfce4dff2d018bd24",
+  "sourceBaseCommit": "a001caf8b17b951c983acdcef892d4e1903b9dda",
   "sha256": {
-    "activity-sampler": "21b05373c4dc78a85842f8ae45b6956cba558fec8967fd0b87d8efab35066e94",
-    "activity-sampler.cpp": "7acc1581d013e0c7cd0d2f8df0d8de861340a3b01a36cbb296357a7d879802f9",
+    "activity-sampler": "e5037de1a04949b4aca299e8b80732aab1715c45ca1533c65b7ad154529bb7c1",
+    "activity-sampler.cpp": "d01aaa14c7249eb02ea5361cea0c9aa1de89e6687a31a9954baf116b9a404b13",
     "DiagnosticJournal.h": "f630221b01142aac6a7bf70584bde768252a10735de7bf9e8ce91f5bf56d60f0",
-    "FastDiagnostics.h": "d8d31cfcc3c14aac221c8fbc7e96071df5681ef461ee7dcb381027c65d67e154",
+    "FastDiagnostics.h": "15797610d1907d650e7a13390fa27d77e274a760f837de51e226019ff5015b03",
     "MemoryWatch.h": "1b6958f5e1c00f67d90a9a3679b806c463bfd7ea4544a1fa85e72660dd9df21b",
     "Makefile": "98a73c197221ab36f34338581a174ac5f5b05ce6c9a75fef6e8020e516f4350a",
     "ProcessNetwork.h": "3785d580e30e64ecad6af48b1000f69b8cd7dce43a4fe67982c24f3f37b0b25e"
   },
-  "size": 391288,
+  "size": 399480,
   "compiler": "GCC 16.2.1 20260810",
   "buildCommand": "make activity-sampler (recipe sets LC_ALL=C)",
-  "buildResult": "Loadlet 2.22.0 rebuild with the recorded GCC using the per-process TCP collector.",
+  "buildResult": "Rebuilt with the recorded GCC. The sampler excludes hidden overlay-backed mount entries, collects per-process TCP traffic on request and isolates GPU telemetry in a bounded child.",
   "dynamicRequirements": {
     "glibc": "2.34",
     "libstdc++": "GLIBCXX_3.4.32",
@@ -24,7 +24,7 @@
     ],
     "optional": "libnvidia-ml.so.1; not required without NVIDIA telemetry"
   },
-  "packagingChange": "The runtime includes the rebuilt sampler for per-process TCP readings.",
+  "packagingChange": "The runtime ships a rebuilt sampler with bounded GPU collection and overlay mount filtering.",
   "runtimeBuild": false,
   "runtimeDownload": false,
   "limits": [

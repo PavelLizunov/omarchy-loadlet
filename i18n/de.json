@@ -100,6 +100,7 @@
   "profile_restore": "Ursprüngliche Steuerung",
   "profile_pending": "Profil wird angewendet…",
   "profile_applied": "Profil angewendet",
+  "profile_recovery": "Rücksetzung offen. Profile → Ursprüngliche Steuerung wählen.",
   "profile_failed": "Profil konnte nicht angewendet werden. Treiber oder Anmeldung prüfen.",
   "profile_saved": "Profil gespeichert",
   "col_gpu": "GPU %",

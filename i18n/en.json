@@ -100,6 +100,7 @@
   "profile_restore": "Original control",
   "profile_pending": "Applying profile…",
   "profile_applied": "Profile applied",
+  "profile_recovery": "Rollback incomplete. Choose Profiles → Original control.",
   "profile_failed": "Profile could not be applied. Check driver support or authentication.",
   "profile_saved": "Profile saved",
   "col_gpu": "GPU %",
